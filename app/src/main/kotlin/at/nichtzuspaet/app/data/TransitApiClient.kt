@@ -1,0 +1,285 @@
+package at.nichtzuspaet.app.data
+
+import at.nichtzuspaet.app.domain.AlarmCalculator
+import at.nichtzuspaet.app.model.IntermediateStop
+import at.nichtzuspaet.app.model.Place
+import at.nichtzuspaet.app.model.TransitItinerary
+import at.nichtzuspaet.app.model.TransitLeg
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.time.Duration
+import java.time.ZoneOffset
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+
+class TransitApiClient(
+    private val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .build(),
+) {
+    private val json = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+    }
+
+    suspend fun searchPlaces(
+        query: String,
+        biasLat: Double? = null,
+        biasLon: Double? = null,
+    ): List<Place> = withContext(Dispatchers.IO) {
+        val trimmed = query.trim()
+        if (trimmed.length < 2) return@withContext emptyList()
+
+        val urlBuilder = "https://api.transitous.org/api/v1/geocode".toHttpUrl().newBuilder()
+            .addQueryParameter("text", trimmed)
+            .addQueryParameter("language", "de")
+        if (biasLat != null && biasLon != null) {
+            urlBuilder.addQueryParameter("place", "$biasLat,$biasLon")
+        }
+        val url = urlBuilder.build()
+
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", "OeffiWeckerAndroid/1.0 (Vienna Transit Alarm)")
+            .build()
+
+        val response = httpClient.newCall(request).execute()
+        response.use { res ->
+            if (!res.isSuccessful) return@withContext emptyList()
+            val body = res.body?.string().orEmpty()
+            val items = json.decodeFromString<List<TransitousGeocodeItem>>(body)
+            items.take(8).map { item ->
+                val subtitle = buildList {
+                    if (!item.street.isNullOrBlank()) {
+                        add(listOfNotNull(item.street, item.houseNumber).joinToString(" "))
+                    }
+                    if (!item.zip.isNullOrBlank() || !item.city.isNullOrBlank()) {
+                        add(listOfNotNull(item.zip, item.city).joinToString(" "))
+                    }
+                }.joinToString(", ")
+                val displayName = if (subtitle.isNotBlank() && !item.name.contains(subtitle, ignoreCase = true)) {
+                    "${item.name}, $subtitle"
+                } else {
+                    item.name
+                }
+                Place(
+                    id = item.id ?: UUID.randomUUID().toString(),
+                    label = item.name,
+                    name = displayName,
+                    lat = item.lat,
+                    lon = item.lon,
+                )
+            }
+        }
+    }
+
+    /**
+     * Plans door-to-door Vienna / Austria transit routes arriving by [arriveBy] (Wiener Linien + ÖBB + VOR).
+     */
+    suspend fun planRoutes(
+        fromLat: Double,
+        fromLon: Double,
+        toLat: Double,
+        toLon: Double,
+        arriveBy: ZonedDateTime,
+    ): List<TransitItinerary> = planInternal(
+        fromLat = fromLat,
+        fromLon = fromLon,
+        toLat = toLat,
+        toLon = toLon,
+        time = arriveBy,
+        isArriveBy = true,
+    )
+
+    /**
+     * Plans fastest door-to-door routes departing NOW (used by Live Companion if user missed a bus/tram or on major delay).
+     */
+    suspend fun planRoutesDepartingAt(
+        fromLat: Double,
+        fromLon: Double,
+        toLat: Double,
+        toLon: Double,
+        departAt: ZonedDateTime = ZonedDateTime.now(AlarmCalculator.VIENNA_ZONE),
+    ): List<TransitItinerary> = planInternal(
+        fromLat = fromLat,
+        fromLon = fromLon,
+        toLat = toLat,
+        toLon = toLon,
+        time = departAt,
+        isArriveBy = false,
+    )
+
+    private suspend fun planInternal(
+        fromLat: Double,
+        fromLon: Double,
+        toLat: Double,
+        toLon: Double,
+        time: ZonedDateTime,
+        isArriveBy: Boolean,
+    ): List<TransitItinerary> = withContext(Dispatchers.IO) {
+        val isoUtc = DateTimeFormatter.ISO_INSTANT.format(time.withZoneSameInstant(ZoneOffset.UTC).toInstant())
+
+        val url = "https://api.transitous.org/api/v1/plan".toHttpUrl().newBuilder()
+            .addQueryParameter("fromPlace", "$fromLat,$fromLon")
+            .addQueryParameter("toPlace", "$toLat,$toLon")
+            .addQueryParameter("time", isoUtc)
+            .addQueryParameter("arriveBy", isArriveBy.toString())
+            .addQueryParameter("transitModes", "TRANSIT")
+            .addQueryParameter("pedestrianProfile", "FOOT")
+            .addQueryParameter("detailedTransfers", "true")
+            .addQueryParameter("numItineraries", "4")
+            .build()
+
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", "OeffiWeckerAndroid/1.0 (Vienna Transit Alarm)")
+            .build()
+
+        val response = httpClient.newCall(request).execute()
+        response.use { res ->
+            if (!res.isSuccessful) {
+                throw IllegalStateException("Transit API HTTP ${res.code}")
+            }
+            val body = res.body?.string().orEmpty()
+            val parsed = json.decodeFromString<TransitousPlanResponse>(body)
+            val deadlineInstant = time.toInstant()
+
+            val mapped = parsed.itineraries.mapIndexed { idx, it ->
+                val legs = it.legs.map { leg ->
+                    val startI = AlarmCalculator.parseIsoInstant(leg.startTime)
+                    val endI = AlarmCalculator.parseIsoInstant(leg.endTime)
+                    val durMin = Duration.between(startI, endI).toMinutes().toInt().coerceAtLeast(1)
+                    val delayMin = if (!leg.scheduledStartTime.isNullOrBlank()) {
+                        val sched = AlarmCalculator.parseIsoInstant(leg.scheduledStartTime)
+                        Duration.between(sched, startI).toMinutes().toInt().coerceAtLeast(0)
+                    } else {
+                        0
+                    }
+                    val (bgHex, fgHex) = if (leg.mode.equals("WALK", ignoreCase = true)) {
+                        "#8A8F98" to "#FFFFFF"
+                    } else {
+                        AlarmCalculator.viennaLineColors(leg.mode, leg.routeShortName, leg.routeColor)
+                    }
+                    val stops = leg.intermediateStops.map { st ->
+                        IntermediateStop(
+                            name = st.name.orEmpty(),
+                            timeIso = st.departure ?: st.arrival ?: "",
+                            track = st.track,
+                        )
+                    }
+                    TransitLeg(
+                        mode = leg.mode,
+                        lineName = leg.routeShortName,
+                        lineColorHex = bgHex,
+                        textColorHex = fgHex,
+                        headsign = leg.headsign,
+                        fromName = leg.from?.name ?: "Start",
+                        toName = leg.to?.name ?: "Ziel",
+                        startTimeIso = leg.startTime,
+                        endTimeIso = leg.endTime,
+                        durationMinutes = durMin,
+                        realTime = leg.realTime,
+                        delayMinutes = delayMin,
+                        track = leg.from?.track ?: leg.from?.scheduledTrack,
+                        agencyName = leg.agencyName,
+                        cancelled = leg.cancelled,
+                        intermediateStops = stops,
+                    )
+                }
+                val cancelledLeg = legs.firstOrNull { !it.isWalk && it.cancelled }
+                val delayedLeg = legs.firstOrNull { !it.isWalk && it.delayMinutes >= 2 }
+                TransitItinerary(
+                    id = it.id ?: "itin-$idx-${it.startTime}",
+                    startTimeIso = it.startTime,
+                    endTimeIso = it.endTime,
+                    durationMinutes = (it.duration / 60).coerceAtLeast(1),
+                    transfers = it.transfers,
+                    legs = legs,
+                    isOfflineFallback = false,
+                    delayNote = when {
+                        cancelledLeg != null -> "Ausfall auf Linie ${cancelledLeg.lineName}"
+                        delayedLeg != null -> "Verspätung +${delayedLeg.delayMinutes} min auf Linie ${delayedLeg.lineName}"
+                        else -> null
+                    },
+                )
+            }
+
+            if (isArriveBy) {
+                val onTime = mapped.filter { !AlarmCalculator.parseIsoInstant(it.endTimeIso).isAfter(deadlineInstant.plusSeconds(60)) }
+                    .sortedByDescending { AlarmCalculator.parseIsoInstant(it.startTimeIso) }
+                val fallback = mapped.sortedBy {
+                    kotlin.math.abs(Duration.between(AlarmCalculator.parseIsoInstant(it.endTimeIso), deadlineInstant).toMinutes())
+                }
+                (onTime + fallback).distinctBy { "${it.startTimeIso}-${it.endTimeIso}" }.take(4)
+            } else {
+                mapped.sortedBy { AlarmCalculator.parseIsoInstant(it.endTimeIso) }
+                    .distinctBy { "${it.startTimeIso}-${it.endTimeIso}" }
+                    .take(4)
+            }
+        }
+    }
+}
+
+@Serializable
+private data class TransitousGeocodeItem(
+    val id: String? = null,
+    val name: String = "",
+    val lat: Double = 0.0,
+    val lon: Double = 0.0,
+    val street: String? = null,
+    val houseNumber: String? = null,
+    val zip: String? = null,
+    val city: String? = null,
+)
+
+@Serializable
+private data class TransitousPlanResponse(
+    val itineraries: List<TransitousItineraryDto> = emptyList(),
+)
+
+@Serializable
+private data class TransitousItineraryDto(
+    val id: String? = null,
+    val duration: Int = 0,
+    val startTime: String = "",
+    val endTime: String = "",
+    val transfers: Int = 0,
+    val legs: List<TransitousLegDto> = emptyList(),
+)
+
+@Serializable
+private data class TransitousLegDto(
+    val mode: String = "WALK",
+    val startTime: String = "",
+    val endTime: String = "",
+    val scheduledStartTime: String? = null,
+    val scheduledEndTime: String? = null,
+    val realTime: Boolean = false,
+    val cancelled: Boolean = false,
+    val agencyName: String? = null,
+    val routeShortName: String? = null,
+    val routeColor: String? = null,
+    val headsign: String? = null,
+    val from: TransitousPlaceDto? = null,
+    val to: TransitousPlaceDto? = null,
+    val intermediateStops: List<TransitousPlaceDto> = emptyList(),
+)
+
+@Serializable
+private data class TransitousPlaceDto(
+    val name: String? = null,
+    val lat: Double? = null,
+    val lon: Double? = null,
+    val track: String? = null,
+    val scheduledTrack: String? = null,
+    val arrival: String? = null,
+    val departure: String? = null,
+)

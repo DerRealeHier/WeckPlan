@@ -1,0 +1,247 @@
+package at.nichtzuspaet.app.data
+
+import at.nichtzuspaet.app.alarm.AlarmScheduler
+import at.nichtzuspaet.app.domain.AlarmCalculator
+import at.nichtzuspaet.app.model.AlarmStatus
+import at.nichtzuspaet.app.model.OriginType
+import at.nichtzuspaet.app.model.Place
+import at.nichtzuspaet.app.model.TransitAlarm
+import at.nichtzuspaet.app.model.TransitItinerary
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
+import java.time.LocalTime
+import java.time.ZonedDateTime
+
+class TransitAlarmRepository(
+    private val database: LocalDatabase,
+    private val apiClient: TransitApiClient,
+    private val untisClient: WebUntisClient,
+    private val settingsStore: SettingsStore,
+    private val locationHelper: LocationHelper,
+    private val alarmScheduler: AlarmScheduler,
+) {
+    val alarms: StateFlow<List<TransitAlarm>> = database.alarms
+    val places: StateFlow<List<Place>> = database.places
+
+    suspend fun searchPlaces(query: String): List<Place> {
+        val settings = runCatching { settingsStore.settings.first() }.getOrNull()
+        val preset = at.nichtzuspaet.app.model.AppSettings.CITY_PRESETS
+            .firstOrNull { it.id == (settings?.cityPresetId ?: "auto") }
+
+        val (biasLat, biasLon) = when {
+            preset?.lat != null && preset.lon != null -> preset.lat to preset.lon
+            else -> {
+                // Automatic: prefer current GPS, then saved home address, then global DACH search
+                locationHelper.getBestLastKnownCoordinates()
+                    ?: places.value.firstOrNull { it.isHome }?.let { it.lat to it.lon }
+                    ?: (null to null)
+            }
+        }
+        return runCatching { apiClient.searchPlaces(query, biasLat, biasLon) }.getOrDefault(emptyList())
+    }
+
+    fun savePlace(place: Place) {
+        database.savePlace(place)
+    }
+
+    fun deletePlace(placeId: String) {
+        database.deletePlace(placeId)
+    }
+
+    /**
+     * Fetches live itineraries for preview in the Editor or Route Detail screen.
+     */
+    suspend fun previewRoutes(
+        originType: OriginType,
+        originPlace: Place,
+        destinationPlace: Place,
+        targetArrivalHour: Int,
+        targetArrivalMinute: Int,
+        arrivalBufferMinutes: Int,
+        repeatDays: Set<Int>,
+    ): Result<List<TransitItinerary>> {
+        val (fromLat, fromLon) = resolveOriginCoordinates(originType, originPlace)
+        val nextArrival = AlarmCalculator.nextTargetArrival(targetArrivalHour, targetArrivalMinute, repeatDays)
+        val deadline = AlarmCalculator.effectiveArrivalDeadline(nextArrival, arrivalBufferMinutes)
+        return runCatching {
+            apiClient.planRoutes(fromLat, fromLon, destinationPlace.lat, destinationPlace.lon, deadline)
+        }
+    }
+
+    /**
+     * Saves an alarm, calculates its live Vienna/ÖBB itinerary (with safe offline fallback),
+     * persists to SQLite, and schedules it with AlarmManager.setAlarmClock.
+     */
+    suspend fun saveAndScheduleAlarm(alarm: TransitAlarm): TransitAlarm {
+        val updated = calculateAndApplyRoute(alarm, isLiveBackgroundRecheck = false)
+        database.saveAlarm(updated)
+        if (updated.enabled) {
+            alarmScheduler.scheduleAlarm(updated)
+        } else {
+            alarmScheduler.cancelAlarm(updated.id)
+        }
+        return updated
+    }
+
+    /**
+     * Switches the selected itinerary on an existing alarm (from Route Detail screen).
+     */
+    fun selectItineraryForAlarm(alarmId: String, itinerary: TransitItinerary) {
+        val existing = database.getAlarmById(alarmId) ?: return
+        val computed = AlarmCalculator.computeSchedule(
+            itinerary = itinerary,
+            prepLeadMinutes = existing.prepLeadMinutes,
+            maxPullForwardMinutes = existing.maxPullForwardMinutes,
+            existingBaselineWakeMillis = null,
+            isLiveRefresh = false,
+        )
+        val updated = existing.copy(
+            selectedItinerary = itinerary,
+            baselineWakeEpochMillis = computed.baselineWakeEpochMillis,
+            scheduledWakeEpochMillis = computed.scheduledWakeEpochMillis,
+            scheduledLeaveEpochMillis = computed.scheduledLeaveEpochMillis,
+            scheduledArrivalEpochMillis = computed.scheduledArrivalEpochMillis,
+            pulledForwardMinutes = computed.pulledForwardMinutes,
+            status = computed.status,
+            statusMessage = computed.statusMessage,
+        )
+        database.saveAlarm(updated)
+        if (updated.enabled) {
+            alarmScheduler.scheduleAlarm(updated)
+        }
+    }
+
+    suspend fun toggleAlarm(alarmId: String, enabled: Boolean) {
+        val existing = database.getAlarmById(alarmId) ?: return
+        val toggled = existing.copy(enabled = enabled)
+        if (enabled) {
+            val refreshed = calculateAndApplyRoute(toggled, isLiveBackgroundRecheck = false)
+            database.saveAlarm(refreshed)
+            alarmScheduler.scheduleAlarm(refreshed)
+        } else {
+            database.saveAlarm(toggled)
+            alarmScheduler.cancelAlarm(alarmId)
+        }
+    }
+
+    fun deleteAlarm(alarmId: String) {
+        alarmScheduler.cancelAlarm(alarmId)
+        database.deleteAlarm(alarmId)
+    }
+
+    suspend fun refreshAlarmLive(alarmId: String, isLiveBackgroundRecheck: Boolean): TransitAlarm? {
+        val existing = database.getAlarmById(alarmId) ?: return null
+        val updated = calculateAndApplyRoute(existing, isLiveBackgroundRecheck = isLiveBackgroundRecheck)
+        database.saveAlarm(updated)
+        if (updated.enabled) {
+            alarmScheduler.scheduleAlarm(updated)
+        }
+        return updated
+    }
+
+    fun rescheduleAllEnabledAlarms() {
+        database.getAllAlarmsSnapshot()
+            .filter { it.enabled }
+            .forEach { alarmScheduler.scheduleAlarm(it) }
+    }
+
+    private suspend fun calculateAndApplyRoute(
+        alarm: TransitAlarm,
+        isLiveBackgroundRecheck: Boolean,
+    ): TransitAlarm {
+        val (fromLat, fromLon) = resolveOriginCoordinates(alarm.originType, alarm.originPlace)
+        val now = ZonedDateTime.now(AlarmCalculator.VIENNA_ZONE)
+        var targetArrival = AlarmCalculator.nextTargetArrival(
+            alarm.targetArrivalHour,
+            alarm.targetArrivalMinute,
+            alarm.repeatDays,
+            now,
+        )
+        var untisNote: String? = null
+        var untisShiftedLater = false
+
+        // Optional WebUntis timetable auto-adjustment (handles cancelled 1st/2nd lessons!)
+        if (alarm.useUntisTimetable) {
+            val untisConfig = runCatching { settingsStore.settings.first().untisConfig }.getOrNull()
+            if (untisConfig != null && untisConfig.connected) {
+                val res = untisClient.fetchDayResolution(untisConfig, targetArrival.toLocalDate()).getOrNull()
+                if (res != null) {
+                    untisNote = res.note
+                    if (res.allCancelled) {
+                        // Skip this cancelled school day if recurring, or keep note visible
+                        if (alarm.repeatDays.isNotEmpty()) {
+                            targetArrival = AlarmCalculator.nextTargetArrival(
+                                alarm.targetArrivalHour,
+                                alarm.targetArrivalMinute,
+                                alarm.repeatDays,
+                                targetArrival.plusDays(1).withHour(0).withMinute(1),
+                            )
+                            untisNote = "Heute entfallen → nächster Schultag"
+                            untisShiftedLater = true
+                        }
+                    } else if (res.firstActiveHour != null && res.firstActiveMinute != null) {
+                        val untisStart = targetArrival
+                            .with(LocalTime.of(res.firstActiveHour, res.firstActiveMinute))
+                            .withSecond(0)
+                            .withNano(0)
+                        if (untisStart.isAfter(now.plusMinutes(5))) {
+                            if (untisStart.isAfter(targetArrival)) {
+                                untisShiftedLater = true
+                            }
+                            targetArrival = untisStart
+                        }
+                    }
+                }
+            }
+        }
+
+        val deadline = AlarmCalculator.effectiveArrivalDeadline(targetArrival, alarm.arrivalBufferMinutes)
+
+        val fetched = runCatching {
+            apiClient.planRoutes(fromLat, fromLon, alarm.destinationPlace.lat, alarm.destinationPlace.lon, deadline)
+        }.getOrNull()
+
+        val primary = fetched?.firstOrNull()
+        return if (primary != null) {
+            // If WebUntis shifted the school start later because 1st lesson is cancelled, allow sleeping longer!
+            val computed = AlarmCalculator.computeSchedule(
+                itinerary = primary,
+                prepLeadMinutes = alarm.prepLeadMinutes,
+                maxPullForwardMinutes = alarm.maxPullForwardMinutes,
+                existingBaselineWakeMillis = if (untisShiftedLater) null else alarm.baselineWakeEpochMillis,
+                isLiveRefresh = isLiveBackgroundRecheck && !untisShiftedLater,
+            )
+            alarm.copy(
+                selectedItinerary = primary,
+                alternativeItineraries = fetched.drop(1),
+                baselineWakeEpochMillis = computed.baselineWakeEpochMillis,
+                scheduledWakeEpochMillis = computed.scheduledWakeEpochMillis,
+                scheduledLeaveEpochMillis = computed.scheduledLeaveEpochMillis,
+                scheduledArrivalEpochMillis = computed.scheduledArrivalEpochMillis,
+                pulledForwardMinutes = computed.pulledForwardMinutes,
+                status = computed.status,
+                statusMessage = computed.statusMessage,
+                untisNote = untisNote,
+            )
+        } else {
+            val fallback = AlarmCalculator.computeOfflineFallback(alarm, now)
+            alarm.copy(
+                baselineWakeEpochMillis = fallback.baselineWakeEpochMillis,
+                scheduledWakeEpochMillis = fallback.scheduledWakeEpochMillis,
+                scheduledLeaveEpochMillis = fallback.scheduledLeaveEpochMillis,
+                scheduledArrivalEpochMillis = fallback.scheduledArrivalEpochMillis,
+                pulledForwardMinutes = fallback.pulledForwardMinutes,
+                status = AlarmStatus.OFFLINE_FALLBACK,
+                statusMessage = fallback.statusMessage,
+                untisNote = untisNote,
+            )
+        }
+    }
+
+    private fun resolveOriginCoordinates(originType: OriginType, fallbackPlace: Place): Pair<Double, Double> {
+        if (originType == OriginType.CURRENT_GPS) {
+            locationHelper.getBestLastKnownCoordinates()?.let { return it }
+        }
+        return fallbackPlace.lat to fallbackPlace.lon
+    }
+}
