@@ -6,9 +6,16 @@ import at.nichtzuspaet.app.model.Place
 import at.nichtzuspaet.app.model.TransitItinerary
 import at.nichtzuspaet.app.model.TransitLeg
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -38,25 +45,124 @@ class TransitApiClient(
         val trimmed = query.trim()
         if (trimmed.length < 2) return@withContext emptyList()
 
+        coroutineScope {
+            val photonDeferred = async { runCatching { searchPhotonAddresses(trimmed, biasLat, biasLon) }.getOrDefault(emptyList()) }
+            val transitDeferred = async { runCatching { searchTransitousStops(trimmed, biasLat, biasLon) }.getOrDefault(emptyList()) }
+
+            val addresses = photonDeferred.await()
+            val stops = transitDeferred.await()
+
+            val looksLikeHouseNumber = Regex("\\d+").containsMatchIn(trimmed)
+            val combined = if (looksLikeHouseNumber) {
+                addresses + stops
+            } else {
+                // Interleave stops & addresses so both exact stops and street addresses are immediately visible
+                buildList {
+                    val maxLen = maxOf(stops.size, addresses.size)
+                    for (i in 0 until maxLen) {
+                        if (i < stops.size) add(stops[i])
+                        if (i < addresses.size) add(addresses[i])
+                    }
+                }
+            }
+            combined
+                .distinctBy { "${it.label.lowercase()}_${"%.4f".format(it.lat)}_${"%.4f".format(it.lon)}" }
+                .take(10)
+        }
+    }
+
+    private fun searchPhotonAddresses(
+        query: String,
+        biasLat: Double?,
+        biasLon: Double?,
+    ): List<Place> {
+        val urlBuilder = "https://photon.komoot.io/api/".toHttpUrl().newBuilder()
+            .addQueryParameter("q", query)
+            .addQueryParameter("lang", "de")
+            .addQueryParameter("limit", "6")
+        if (biasLat != null && biasLon != null) {
+            urlBuilder.addQueryParameter("lat", biasLat.toString())
+            urlBuilder.addQueryParameter("lon", biasLon.toString())
+        }
+        val req = Request.Builder()
+            .url(urlBuilder.build())
+            .header("User-Agent", "WeckPlanAndroid/1.2 (DACH Transit Alarm)")
+            .build()
+
+        return httpClient.newCall(req).execute().use { res ->
+            if (!res.isSuccessful) return emptyList()
+            val root = json.parseToJsonElement(res.body?.string().orEmpty()).jsonObject
+            val features = root["features"]?.jsonArray ?: return emptyList()
+            val seen = HashSet<String>()
+            features.mapNotNull { el ->
+                val obj = el.jsonObject
+                val coords = obj["geometry"]?.jsonObject?.get("coordinates")?.jsonArray ?: return@mapNotNull null
+                val lon = coords.getOrNull(0)?.jsonPrimitive?.doubleOrNull ?: return@mapNotNull null
+                val lat = coords.getOrNull(1)?.jsonPrimitive?.doubleOrNull ?: return@mapNotNull null
+                val props = obj["properties"]?.jsonObject ?: return@mapNotNull null
+
+                val name = props["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val street = props["street"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val house = props["housenumber"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val postcode = props["postcode"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val city = props["city"]?.jsonPrimitive?.contentOrNull?.trim()
+                    ?: props["locality"]?.jsonPrimitive?.contentOrNull?.trim()
+                    ?: props["town"]?.jsonPrimitive?.contentOrNull?.trim()
+                    ?: ""
+
+                val streetLine = listOf(street, house).filter { it.isNotBlank() }.joinToString(" ")
+                val cityLine = listOf(postcode, city).filter { it.isNotBlank() }.joinToString(" ")
+
+                val primaryLabel = when {
+                    streetLine.isNotBlank() && name.isBlank() -> streetLine
+                    streetLine.isNotBlank() && house.isNotBlank() -> streetLine
+                    name.isNotBlank() -> name
+                    else -> cityLine
+                }
+                if (primaryLabel.isBlank()) return@mapNotNull null
+
+                val dedupKey = "${primaryLabel.lowercase()}|${cityLine.lowercase()}"
+                if (!seen.add(dedupKey)) return@mapNotNull null
+
+                val fullSubtitle = buildList {
+                    if (name.isNotBlank() && name != primaryLabel) add(name)
+                    if (streetLine.isNotBlank() && streetLine != primaryLabel) add(streetLine)
+                    if (cityLine.isNotBlank()) add(cityLine)
+                }.joinToString(", ")
+
+                Place(
+                    id = "osm_${lat}_${lon}",
+                    label = primaryLabel,
+                    name = if (fullSubtitle.isNotBlank()) "$primaryLabel · $fullSubtitle" else primaryLabel,
+                    lat = lat,
+                    lon = lon,
+                )
+            }
+        }
+    }
+
+    private fun searchTransitousStops(
+        query: String,
+        biasLat: Double?,
+        biasLon: Double?,
+    ): List<Place> {
         val urlBuilder = "https://api.transitous.org/api/v1/geocode".toHttpUrl().newBuilder()
-            .addQueryParameter("text", trimmed)
+            .addQueryParameter("text", query)
             .addQueryParameter("language", "de")
         if (biasLat != null && biasLon != null) {
             urlBuilder.addQueryParameter("place", "$biasLat,$biasLon")
         }
-        val url = urlBuilder.build()
 
         val request = Request.Builder()
-            .url(url)
-            .header("User-Agent", "OeffiWeckerAndroid/1.0 (Vienna Transit Alarm)")
+            .url(urlBuilder.build())
+            .header("User-Agent", "WeckPlanAndroid/1.2 (DACH Transit Alarm)")
             .build()
 
-        val response = httpClient.newCall(request).execute()
-        response.use { res ->
-            if (!res.isSuccessful) return@withContext emptyList()
+        return httpClient.newCall(request).execute().use { res ->
+            if (!res.isSuccessful) return emptyList()
             val body = res.body?.string().orEmpty()
             val items = json.decodeFromString<List<TransitousGeocodeItem>>(body)
-            items.take(8).map { item ->
+            items.take(6).map { item ->
                 val subtitle = buildList {
                     if (!item.street.isNullOrBlank()) {
                         add(listOfNotNull(item.street, item.houseNumber).joinToString(" "))
@@ -66,9 +172,9 @@ class TransitApiClient(
                     }
                 }.joinToString(", ")
                 val displayName = if (subtitle.isNotBlank() && !item.name.contains(subtitle, ignoreCase = true)) {
-                    "${item.name}, $subtitle"
+                    "Haltestelle · ${item.name}, $subtitle"
                 } else {
-                    item.name
+                    "Haltestelle · ${item.name}"
                 }
                 Place(
                     id = item.id ?: UUID.randomUUID().toString(),

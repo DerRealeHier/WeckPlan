@@ -1,5 +1,6 @@
 package at.nichtzuspaet.app.domain
 
+import at.nichtzuspaet.app.data.AppUpdater
 import at.nichtzuspaet.app.data.TransitApiClient
 import at.nichtzuspaet.app.data.WebUntisClient
 import at.nichtzuspaet.app.model.AlarmStatus
@@ -208,5 +209,18 @@ class AlarmCalculatorTest {
         )
         assertTrue(TransitApiClient.isReasonableDepartNow(reasonable, now.toInstant()))
         assertFalse(TransitApiClient.isReasonableDepartNow(twentyHoursLater, now.toInstant()))
+    }
+
+    @Test
+    fun `appUpdater semver comparison and trusted host validation work accurately`() {
+        assertTrue(AppUpdater.isNewerVersion("v1.3.0", "1.2.0"))
+        assertTrue(AppUpdater.isNewerVersion("v2.0.0", "1.9.9"))
+        assertFalse(AppUpdater.isNewerVersion("v1.2.0", "1.2.0"))
+        assertFalse(AppUpdater.isNewerVersion("v1.1.0", "1.2.0"))
+
+        assertTrue(AppUpdater.isTrustedGitHubDownloadUrl("https://github.com/DerRealeHier/WeckPlan/releases/download/v1.2.0/WeckPlan-v1.2.apk"))
+        assertTrue(AppUpdater.isTrustedGitHubDownloadUrl("https://objects.githubusercontent.com/github-production-release-asset/foo.apk"))
+        assertFalse(AppUpdater.isTrustedGitHubDownloadUrl("http://github.com/evil.apk"))
+        assertFalse(AppUpdater.isTrustedGitHubDownloadUrl("https://evil.com/WeckPlan.apk"))
     }
 }

@@ -32,6 +32,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -60,6 +61,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import at.nichtzuspaet.app.data.AppLogger
+import at.nichtzuspaet.app.data.AppUpdater
+import at.nichtzuspaet.app.data.UpdateInfo
 import at.nichtzuspaet.app.model.AppSettings
 import at.nichtzuspaet.app.model.BackgroundStyle
 import at.nichtzuspaet.app.model.DesignTheme
@@ -97,6 +100,15 @@ fun SettingsScreen(
     var showCityDialog by remember { mutableStateOf(false) }
     var showLogDialog by remember { mutableStateOf(false) }
     var logSnapshot by remember { mutableStateOf("") }
+
+    // In-app GitHub release updater state
+    val updateScope = rememberCoroutineScope()
+    val currentVersion = remember { AppUpdater.getCurrentVersionName(context) }
+    var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
+    var checkingUpdate by remember { mutableStateOf(false) }
+    var downloadingUpdate by remember { mutableStateOf(false) }
+    var downloadProgress by remember { mutableStateOf(0f) }
+    var updateError by remember { mutableStateOf<String?>(null) }
 
     // Live Pixel 8a permission statuses (refreshed on ON_RESUME)
     var refreshTick by remember { mutableIntStateOf(0) }
@@ -656,6 +668,132 @@ fun SettingsScreen(
                             minHeight = 40.dp,
                         )
                     }
+                }
+            }
+        }
+
+        // In-App GitHub Release Updater Card (UntisPlus-style, safe FileProvider handoff)
+        item {
+            GlassCard(contentPaddingVertical = 14.dp) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "App-Updates",
+                        color = palette.text,
+                        fontFamily = ManropeFontFamily,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 17.sp,
+                    )
+                    Text(
+                        text = "v$currentVersion",
+                        color = palette.muted,
+                        fontFamily = ManropeFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                    )
+                }
+
+                val info = updateInfo
+                when {
+                    info != null && info.isUpdateAvailable -> {
+                        Text(
+                            text = "Neue Version ${info.latestVersion} verfügbar!",
+                            color = palette.accent,
+                            fontFamily = ManropeFontFamily,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 14.sp,
+                        )
+                        if (info.changelog.isNotBlank()) {
+                            Text(
+                                text = info.changelog.take(260),
+                                color = palette.muted,
+                                fontFamily = ManropeFontFamily,
+                                fontSize = 12.sp,
+                            )
+                        }
+                        if (downloadingUpdate) {
+                            LinearProgressIndicator(
+                                progress = { downloadProgress },
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                color = palette.accent,
+                            )
+                            Text(
+                                text = "Lade herunter… ${(downloadProgress * 100).toInt()} %",
+                                color = palette.muted,
+                                fontSize = 12.sp,
+                            )
+                        } else if (info.apkDownloadUrl != null && info.apkFileName != null) {
+                            SecondaryPillButton(
+                                text = "Update installieren (${info.latestVersion})",
+                                onClick = {
+                                    downloadingUpdate = true
+                                    downloadProgress = 0f
+                                    updateError = null
+                                    updateScope.launch {
+                                        val res = AppUpdater.downloadAndInstallApk(
+                                            context = context,
+                                            apkUrl = info.apkDownloadUrl,
+                                            fileName = info.apkFileName,
+                                            onProgress = { p -> downloadProgress = p },
+                                        )
+                                        downloadingUpdate = false
+                                        res.onFailure { updateError = it.message ?: "Download fehlgeschlagen" }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                                minHeight = 42.dp,
+                            )
+                        }
+                    }
+
+                    info != null && !info.isUpdateAvailable -> {
+                        Text(
+                            text = "Du hast bereits die neueste Version (v$currentVersion).",
+                            color = palette.muted,
+                            fontFamily = ManropeFontFamily,
+                            fontSize = 13.sp,
+                        )
+                    }
+
+                    else -> {
+                        Text(
+                            text = "Prüft sicher direkt über GitHub Releases und nutzt den offiziellen Android-Installer.",
+                            color = palette.muted,
+                            fontFamily = ManropeFontFamily,
+                            fontSize = 12.sp,
+                        )
+                    }
+                }
+
+                if (updateError != null) {
+                    Text(
+                        text = updateError!!,
+                        color = Color(0xFFB5121B),
+                        fontFamily = ManropeFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
+                    )
+                }
+
+                if (!downloadingUpdate) {
+                    SecondaryPillButton(
+                        text = if (checkingUpdate) "Suche auf GitHub…" else "Nach Updates suchen",
+                        onClick = {
+                            checkingUpdate = true
+                            updateError = null
+                            updateScope.launch {
+                                val res = AppUpdater.checkForUpdate(currentVersion)
+                                checkingUpdate = false
+                                res.onSuccess { updateInfo = it }
+                                    .onFailure { updateError = it.message ?: "Update-Prüfung fehlgeschlagen" }
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                        minHeight = 40.dp,
+                    )
                 }
             }
         }
