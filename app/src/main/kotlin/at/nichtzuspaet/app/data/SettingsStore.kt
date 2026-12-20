@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import at.nichtzuspaet.app.model.ActiveCountdown
 import at.nichtzuspaet.app.model.AppSettings
+import at.nichtzuspaet.app.model.BackgroundStyle
 import at.nichtzuspaet.app.model.DesignTheme
 import at.nichtzuspaet.app.model.UntisConfig
 import kotlinx.coroutines.flow.Flow
@@ -23,6 +24,8 @@ class SettingsStore(private val context: Context) {
 
     private object Keys {
         val THEME = stringPreferencesKey("design_theme")
+        val BACKGROUND_STYLE = stringPreferencesKey("background_style")
+        val DEBUG_LOGGING = booleanPreferencesKey("debug_logging_enabled")
         val DEFAULT_PREP = intPreferencesKey("default_prep_lead_min")
         val DEFAULT_BUFFER = intPreferencesKey("default_arrival_buffer_min")
         val DEFAULT_MAX_PULL = intPreferencesKey("default_max_pull_forward_min")
@@ -37,6 +40,10 @@ class SettingsStore(private val context: Context) {
     val settings: Flow<AppSettings> = context.dataStore.data.map { prefs ->
         val theme = prefs[Keys.THEME]?.let { runCatching { DesignTheme.valueOf(it) }.getOrNull() }
             ?: DesignTheme.DAY
+        val bgStyle = prefs[Keys.BACKGROUND_STYLE]?.let { runCatching { BackgroundStyle.valueOf(it) }.getOrNull() }
+            ?: BackgroundStyle.ANIMATED_SKYLINE
+        val debugLogging = prefs[Keys.DEBUG_LOGGING] ?: false
+        AppLogger.enabled = debugLogging
         val countdown = prefs[Keys.ACTIVE_COUNTDOWN]?.let {
             runCatching { json.decodeFromString<ActiveCountdown>(it) }.getOrNull()
         }?.takeIf { it.arrivalEpochMillis > System.currentTimeMillis() - 10 * 60_000L }
@@ -48,6 +55,8 @@ class SettingsStore(private val context: Context) {
 
         AppSettings(
             designTheme = theme,
+            backgroundStyle = bgStyle,
+            debugLoggingEnabled = debugLogging,
             defaultPrepLeadMinutes = prefs[Keys.DEFAULT_PREP] ?: 90,
             defaultArrivalBufferMinutes = prefs[Keys.DEFAULT_BUFFER] ?: 8,
             defaultMaxPullForwardMinutes = prefs[Keys.DEFAULT_MAX_PULL] ?: 30,
@@ -108,6 +117,22 @@ class SettingsStore(private val context: Context) {
     suspend fun setCityPreset(presetId: String) {
         context.dataStore.edit {
             it[Keys.CITY_PRESET_ID] = presetId
+        }
+    }
+
+    suspend fun setBackgroundStyle(style: BackgroundStyle) {
+        context.dataStore.edit {
+            it[Keys.BACKGROUND_STYLE] = style.name
+        }
+    }
+
+    suspend fun setDebugLoggingEnabled(enabled: Boolean) {
+        AppLogger.enabled = enabled
+        context.dataStore.edit {
+            it[Keys.DEBUG_LOGGING] = enabled
+        }
+        if (enabled) {
+            AppLogger.log("System", "Diagnose-Log aktiviert")
         }
     }
 }

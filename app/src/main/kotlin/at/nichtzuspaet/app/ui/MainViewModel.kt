@@ -58,6 +58,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setBackgroundStyle(style: at.nichtzuspaet.app.model.BackgroundStyle) {
+        viewModelScope.launch {
+            settingsStore.setBackgroundStyle(style)
+        }
+    }
+
+    fun setDebugLoggingEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsStore.setDebugLoggingEnabled(enabled)
+        }
+    }
+
     fun updateDefaults(prepLead: Int, buffer: Int, maxPull: Int) {
         viewModelScope.launch {
             settingsStore.updateDefaults(prepLead, buffer, maxPull)

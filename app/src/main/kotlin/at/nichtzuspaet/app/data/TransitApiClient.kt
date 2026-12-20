@@ -213,17 +213,56 @@ class TransitApiClient(
             }
 
             if (isArriveBy) {
-                val onTime = mapped.filter { !AlarmCalculator.parseIsoInstant(it.endTimeIso).isAfter(deadlineInstant.plusSeconds(60)) }
+                // Filter out absurd multi-hour or next-day routes (> 4h duration or > 2h off target)
+                val reasonable = mapped.filter { isReasonableArriveBy(it, deadlineInstant) }
+                if (reasonable.size < mapped.size) {
+                    AppLogger.log("Transit", "Filtered ${mapped.size - reasonable.size} unrealistic arriveBy routes")
+                }
+                val onTime = reasonable
+                    .filter { !AlarmCalculator.parseIsoInstant(it.endTimeIso).isAfter(deadlineInstant.plusSeconds(60)) }
                     .sortedByDescending { AlarmCalculator.parseIsoInstant(it.startTimeIso) }
-                val fallback = mapped.sortedBy {
+                val fallback = reasonable.sortedBy {
                     kotlin.math.abs(Duration.between(AlarmCalculator.parseIsoInstant(it.endTimeIso), deadlineInstant).toMinutes())
                 }
                 (onTime + fallback).distinctBy { "${it.startTimeIso}-${it.endTimeIso}" }.take(4)
             } else {
-                mapped.sortedBy { AlarmCalculator.parseIsoInstant(it.endTimeIso) }
+                // Departing NOW (e.g. missed bus/tram): reject routes departing > 90 min from now or lasting > 3h
+                val reasonable = mapped.filter { isReasonableDepartNow(it, deadlineInstant) }
+                if (reasonable.size < mapped.size) {
+                    AppLogger.log("Transit", "Filtered ${mapped.size - reasonable.size} unrealistic departNow routes (e.g. next-day/20h)")
+                }
+                reasonable
+                    .sortedBy { AlarmCalculator.parseIsoInstant(it.endTimeIso) }
                     .distinctBy { "${it.startTimeIso}-${it.endTimeIso}" }
                     .take(4)
             }
+        }
+    }
+
+    companion object {
+        const val MAX_TRIP_DURATION_MINUTES = 240 // 4 hours max
+        const val MAX_REROUTE_WAIT_MINUTES = 90L // don't suggest a bus leaving > 90 min from now
+        const val MAX_REROUTE_DURATION_MINUTES = 180 // 3 hours max for live reroute
+
+        fun isReasonableArriveBy(
+            itinerary: TransitItinerary,
+            deadline: java.time.Instant,
+        ): Boolean {
+            if (itinerary.durationMinutes > MAX_TRIP_DURATION_MINUTES) return false
+            val end = AlarmCalculator.parseIsoInstant(itinerary.endTimeIso)
+            val diffMin = Duration.between(deadline, end).toMinutes()
+            // Allow arriving up to 120 min early or at most 45 min late
+            return diffMin in -120L..45L
+        }
+
+        fun isReasonableDepartNow(
+            itinerary: TransitItinerary,
+            departFrom: java.time.Instant,
+        ): Boolean {
+            if (itinerary.durationMinutes > MAX_REROUTE_DURATION_MINUTES) return false
+            val start = AlarmCalculator.parseIsoInstant(itinerary.startTimeIso)
+            val waitMin = Duration.between(departFrom, start).toMinutes()
+            return waitMin in -5L..MAX_REROUTE_WAIT_MINUTES
         }
     }
 }

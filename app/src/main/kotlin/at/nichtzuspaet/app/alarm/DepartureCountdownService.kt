@@ -128,7 +128,26 @@ class DepartureCountdownService : Service() {
             )
         }.getOrDefault(emptyList())
 
-        val bestNew = alternatives.firstOrNull() ?: return
+        // Extra safety: never suggest an alternative arriving more than 2 hours after original arrival
+        val maxReasonableArrival = current.arrivalEpochMillis + 120 * 60_000L
+        val bestNew = alternatives.firstOrNull { alt ->
+            AlarmCalculator.parseIsoInstant(alt.endTimeIso).toEpochMilli() <= maxReasonableArrival
+        }
+
+        if (bestNew == null) {
+            if (forceAlternative) {
+                at.nichtzuspaet.app.data.AppLogger.log("Companion", "Reroute: keine zeitnahe ÖPNV-Verbindung gefunden")
+                val updated = current.copy(
+                    alternativeSuggestion = "Aktuell keine zeitnahe Verbindung gefunden",
+                    alternativeItinerary = null,
+                    lastCheckedEpochMillis = System.currentTimeMillis(),
+                )
+                app.container.settingsStore.setActiveCountdown(updated)
+                postNotification(updated)
+                OeffiWidgetProvider.updateAll(this)
+            }
+            return
+        }
         val currentItin = alarm.selectedItinerary
         val hasProblem = forceAlternative ||
             (currentItin?.legs?.any { !it.isWalk && (it.cancelled || it.delayMinutes >= 4) } == true) ||

@@ -9,6 +9,14 @@ enum class DesignTheme {
 }
 
 @Serializable
+enum class BackgroundStyle(val label: String, val subtitle: String) {
+    ANIMATED_SKYLINE("Animierte Skyline", "Fahrende U-Bahn, Bim & Bus"),
+    STATIC_SKYLINE("Ruhige Skyline", "Statisches Stadtbild ohne Bewegung"),
+    MATERIAL_SOLID("Material", "Schlichte, ruhige Oberfläche"),
+    LIQUID_GLASS("Liquid Style", "Sanfte Glas- & Farbtiefe ohne Bewegung"),
+}
+
+@Serializable
 enum class OriginType {
     SAVED_PLACE,
     CURRENT_GPS,
@@ -180,6 +188,8 @@ data class CityPreset(
 @Serializable
 data class AppSettings(
     val designTheme: DesignTheme = DesignTheme.DAY,
+    val backgroundStyle: BackgroundStyle = BackgroundStyle.ANIMATED_SKYLINE,
+    val debugLoggingEnabled: Boolean = false,
     val defaultPrepLeadMinutes: Int = 90,
     val defaultArrivalBufferMinutes: Int = 8,
     val defaultMaxPullForwardMinutes: Int = 30,

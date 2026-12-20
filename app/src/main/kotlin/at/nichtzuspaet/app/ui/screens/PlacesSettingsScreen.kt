@@ -59,7 +59,9 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import at.nichtzuspaet.app.data.AppLogger
 import at.nichtzuspaet.app.model.AppSettings
+import at.nichtzuspaet.app.model.BackgroundStyle
 import at.nichtzuspaet.app.model.DesignTheme
 import at.nichtzuspaet.app.model.UntisConfig
 import at.nichtzuspaet.app.model.UntisSchool
@@ -77,6 +79,8 @@ fun SettingsScreen(
     settings: AppSettings,
     onSetTheme: (DesignTheme) -> Unit,
     onToggleTheme: () -> Unit,
+    onSetBackgroundStyle: (BackgroundStyle) -> Unit,
+    onSetDebugLogging: (Boolean) -> Unit,
     onSetCityPreset: (String) -> Unit,
     onUpdateDefaults: (prepLead: Int, buffer: Int, maxPull: Int) -> Unit,
     onApplyDefaultsToAllAlarms: (prepLead: Int, buffer: Int, maxPull: Int) -> Unit,
@@ -91,6 +95,8 @@ fun SettingsScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     var showUntisDialog by remember { mutableStateOf(false) }
     var showCityDialog by remember { mutableStateOf(false) }
+    var showLogDialog by remember { mutableStateOf(false) }
+    var logSnapshot by remember { mutableStateOf("") }
 
     // Live Pixel 8a permission statuses (refreshed on ON_RESUME)
     var refreshTick by remember { mutableIntStateOf(0) }
@@ -168,6 +174,48 @@ fun SettingsScreen(
                             onClick = { onSetTheme(DesignTheme.NIGHT) },
                             modifier = Modifier.weight(1f),
                         )
+                    }
+                }
+                HorizontalDivider(color = palette.edge, modifier = Modifier.padding(vertical = 4.dp))
+                Text(
+                    text = "Hintergrund-Stil",
+                    color = palette.muted,
+                    fontFamily = ManropeFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp,
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    BackgroundStyle.entries.forEach { style ->
+                        val active = settings.backgroundStyle == style
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (active) palette.accent.copy(alpha = 0.14f) else Color.Transparent)
+                                .clickable { onSetBackgroundStyle(style) }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = style.label,
+                                    color = palette.text,
+                                    fontFamily = ManropeFontFamily,
+                                    fontWeight = if (active) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                    fontSize = 14.sp,
+                                )
+                                Text(
+                                    text = style.subtitle,
+                                    color = palette.muted,
+                                    fontFamily = ManropeFontFamily,
+                                    fontSize = 12.sp,
+                                )
+                            }
+                            if (active) {
+                                Text("✓", color = palette.accent, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
+                            }
+                        }
                     }
                 }
             }
@@ -543,6 +591,102 @@ fun SettingsScreen(
                 )
             }
         }
+
+        // Optional local diagnostic log (off by default, privacy-safe)
+        item {
+            GlassCard(contentPaddingVertical = 14.dp) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Diagnose-Log (freiwillig)",
+                            color = palette.text,
+                            fontFamily = ManropeFontFamily,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 17.sp,
+                        )
+                        Text(
+                            text = "Speichert lokale Ereignisse (Routen, Wecker, Filter) ohne Passwörter oder GPS.",
+                            color = palette.muted,
+                            fontFamily = ManropeFontFamily,
+                            fontSize = 12.sp,
+                        )
+                    }
+                    Switch(
+                        checked = settings.debugLoggingEnabled,
+                        onCheckedChange = onSetDebugLogging,
+                    )
+                }
+                if (settings.debugLoggingEnabled) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        SecondaryPillButton(
+                            text = "Log anzeigen",
+                            onClick = {
+                                logSnapshot = AppLogger.readAll().ifBlank { "Noch keine Einträge." }
+                                showLogDialog = true
+                            },
+                            minHeight = 40.dp,
+                            modifier = Modifier.weight(1f),
+                        )
+                        SecondaryPillButton(
+                            text = "Teilen",
+                            onClick = {
+                                val text = AppLogger.readAll().ifBlank { "Kein Log vorhanden." }
+                                val send = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_SUBJECT, "WeckPlan Diagnose-Log")
+                                    putExtra(Intent.EXTRA_TEXT, text)
+                                }
+                                runCatching { context.startActivity(Intent.createChooser(send, "Log teilen")) }
+                            },
+                            minHeight = 40.dp,
+                        )
+                        SecondaryPillButton(
+                            text = "Leeren",
+                            onClick = {
+                                AppLogger.clear()
+                                logSnapshot = ""
+                            },
+                            minHeight = 40.dp,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showLogDialog) {
+        AlertDialog(
+            onDismissRequest = { showLogDialog = false },
+            title = {
+                Text(
+                    text = "Diagnose-Log",
+                    fontFamily = ManropeFontFamily,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 18.sp,
+                )
+            },
+            text = {
+                LazyColumn(modifier = Modifier.height(300.dp)) {
+                    item {
+                        Text(
+                            text = logSnapshot,
+                            fontFamily = ManropeFontFamily,
+                            fontSize = 11.sp,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showLogDialog = false }) { Text("Schließen") }
+            },
+        )
     }
 
     if (showUntisDialog) {

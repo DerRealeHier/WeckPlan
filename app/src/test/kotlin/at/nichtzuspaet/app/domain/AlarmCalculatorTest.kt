@@ -1,11 +1,13 @@
 package at.nichtzuspaet.app.domain
 
+import at.nichtzuspaet.app.data.TransitApiClient
 import at.nichtzuspaet.app.data.WebUntisClient
 import at.nichtzuspaet.app.model.AlarmStatus
 import at.nichtzuspaet.app.model.TransitItinerary
 import at.nichtzuspaet.app.model.TransitLeg
 import at.nichtzuspaet.app.model.UntisLesson
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.ZonedDateTime
@@ -183,5 +185,28 @@ class AlarmCalculatorTest {
             }
             assertTrue("Expected rejection for $bad", threw)
         }
+    }
+
+    @Test
+    fun `transit plausibility filter rejects 20-hour next-day routes on reroute`() {
+        val now = ZonedDateTime.of(2026, 12, 20, 21, 0, 0, 0, AlarmCalculator.VIENNA_ZONE)
+        val reasonable = TransitItinerary(
+            id = "ok",
+            startTimeIso = now.plusMinutes(12).toInstant().toString(),
+            endTimeIso = now.plusMinutes(45).toInstant().toString(),
+            durationMinutes = 33,
+            transfers = 1,
+            legs = emptyList(),
+        )
+        val twentyHoursLater = TransitItinerary(
+            id = "bad20h",
+            startTimeIso = now.plusHours(19).toInstant().toString(),
+            endTimeIso = now.plusHours(20).toInstant().toString(),
+            durationMinutes = 60,
+            transfers = 0,
+            legs = emptyList(),
+        )
+        assertTrue(TransitApiClient.isReasonableDepartNow(reasonable, now.toInstant()))
+        assertFalse(TransitApiClient.isReasonableDepartNow(twentyHoursLater, now.toInstant()))
     }
 }

@@ -203,6 +203,10 @@ class TransitAlarmRepository(
 
         val primary = fetched?.firstOrNull()
         return if (primary != null) {
+            AppLogger.log(
+                "Alarm",
+                "Route für '${alarm.destinationPlace.label}' berechnet (${primary.durationMinutes} min, ${primary.transfers} Umstiege, recheck=$isLiveBackgroundRecheck)",
+            )
             // If WebUntis shifted the school start later because 1st lesson is cancelled, allow sleeping longer!
             val computed = AlarmCalculator.computeSchedule(
                 itinerary = primary,

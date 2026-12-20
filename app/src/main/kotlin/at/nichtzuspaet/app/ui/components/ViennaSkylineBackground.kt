@@ -7,6 +7,8 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -19,81 +21,178 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import at.nichtzuspaet.app.model.BackgroundStyle
 import at.nichtzuspaet.app.ui.theme.LocalViennaPalette
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * Full-bleed animated Vienna skyline background faithfully matching both designs
- * (Design A "Wiener Tag" & Design B "Wiener Nacht") from Öffi-Wecker.html.
- * Optimized for 120 Hz OLED rendering on Pixel 8a.
+ * Configurable app background supporting 4 styles:
+ * - [BackgroundStyle.ANIMATED_SKYLINE]: Animated Vienna skyline (120 Hz smooth)
+ * - [BackgroundStyle.STATIC_SKYLINE]: Static skyline with zero animations (battery friendly)
+ * - [BackgroundStyle.MATERIAL_SOLID]: Clean solid Material 3 surface (zero animations)
+ * - [BackgroundStyle.LIQUID_GLASS]: Calm static liquid-glass depth orbs (zero animations)
  */
 @Composable
 fun ViennaSkylineBackground(
     modifier: Modifier = Modifier,
     forceNight: Boolean = false,
+    style: BackgroundStyle = BackgroundStyle.ANIMATED_SKYLINE,
 ) {
     val palette = LocalViennaPalette.current
     val isNight = forceNight || palette.isNight
-
     val skyTop = if (forceNight) Color(0xFF0C1230) else palette.skyTop
     val skyBottom = if (forceNight) Color(0xFF1D2752) else palette.skyBottom
 
-    val transition = rememberInfiniteTransition(label = "vienna_city")
-    val ubahnProgress by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(9000, easing = LinearEasing)),
-        label = "ubahn",
-    )
-    val tramProgress by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(13000, easing = LinearEasing)),
-        label = "tram",
-    )
-    val busProgress by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(11000, easing = LinearEasing)),
-        label = "bus",
-    )
-    val cloudDrift by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 60f,
-        animationSpec = infiniteRepeatable(
-            tween(15000, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "cloud",
-    )
-    val starTwinkle by transition.animateFloat(
-        initialValue = 0.25f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            tween(2600, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "stars",
-    )
+    when (style) {
+        BackgroundStyle.MATERIAL_SOLID -> {
+            val solidColor = if (isNight) Color(0xFF11131A) else Color(0xFFFBF5F4)
+            Box(modifier = modifier.fillMaxSize().background(solidColor))
+        }
 
+        BackgroundStyle.LIQUID_GLASS -> {
+            LiquidGlassStaticBackground(isNight = isNight, modifier = modifier)
+        }
+
+        BackgroundStyle.STATIC_SKYLINE -> {
+            SkylineCanvas(
+                modifier = modifier,
+                isNight = isNight,
+                skyTop = skyTop,
+                skyBottom = skyBottom,
+                ubahnProgress = 0.48f,
+                tramProgress = 0.55f,
+                busProgress = 0.35f,
+                cloudDrift = 18f,
+                starTwinkle = 0.85f,
+            )
+        }
+
+        BackgroundStyle.ANIMATED_SKYLINE -> {
+            val transition = rememberInfiniteTransition(label = "vienna_city")
+            val ubahnProgress by transition.animateFloat(
+                initialValue = 0f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(tween(9000, easing = LinearEasing)),
+                label = "ubahn",
+            )
+            val tramProgress by transition.animateFloat(
+                initialValue = 0f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(tween(13000, easing = LinearEasing)),
+                label = "tram",
+            )
+            val busProgress by transition.animateFloat(
+                initialValue = 0f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(tween(11000, easing = LinearEasing)),
+                label = "bus",
+            )
+            val cloudDrift by transition.animateFloat(
+                initialValue = 0f,
+                targetValue = 60f,
+                animationSpec = infiniteRepeatable(
+                    tween(15000, easing = LinearEasing),
+                    repeatMode = RepeatMode.Reverse,
+                ),
+                label = "cloud",
+            )
+            val starTwinkle by transition.animateFloat(
+                initialValue = 0.25f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(
+                    tween(2600, easing = LinearEasing),
+                    repeatMode = RepeatMode.Reverse,
+                ),
+                label = "stars",
+            )
+            SkylineCanvas(
+                modifier = modifier,
+                isNight = isNight,
+                skyTop = skyTop,
+                skyBottom = skyBottom,
+                ubahnProgress = ubahnProgress,
+                tramProgress = tramProgress,
+                busProgress = busProgress,
+                cloudDrift = cloudDrift,
+                starTwinkle = starTwinkle,
+            )
+        }
+    }
+}
+
+@Composable
+private fun LiquidGlassStaticBackground(
+    isNight: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier.fillMaxSize()) {
+        val baseTop = if (isNight) Color(0xFF0A0F24) else Color(0xFFEAF3FC)
+        val baseBottom = if (isNight) Color(0xFF161D3D) else Color(0xFFFDF3EE)
+        drawRect(
+            brush = Brush.verticalGradient(listOf(baseTop, baseBottom)),
+            size = size,
+        )
+
+        val orb1 = if (isNight) Color(0x55B5121B) else Color(0x38FF9A9E)
+        val orb2 = if (isNight) Color(0x553B5BDB) else Color(0x408EC5FC)
+        val orb3 = if (isNight) Color(0x40EF7C00) else Color(0x35FFD97A)
+
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(orb1, Color.Transparent),
+                center = Offset(size.width * 0.15f, size.height * 0.22f),
+                radius = size.width * 0.72f,
+            ),
+            radius = size.width * 0.72f,
+            center = Offset(size.width * 0.15f, size.height * 0.22f),
+        )
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(orb2, Color.Transparent),
+                center = Offset(size.width * 0.88f, size.height * 0.52f),
+                radius = size.width * 0.78f,
+            ),
+            radius = size.width * 0.78f,
+            center = Offset(size.width * 0.88f, size.height * 0.52f),
+        )
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(orb3, Color.Transparent),
+                center = Offset(size.width * 0.30f, size.height * 0.88f),
+                radius = size.width * 0.68f,
+            ),
+            radius = size.width * 0.68f,
+            center = Offset(size.width * 0.30f, size.height * 0.88f),
+        )
+    }
+}
+
+@Composable
+private fun SkylineCanvas(
+    modifier: Modifier,
+    isNight: Boolean,
+    skyTop: Color,
+    skyBottom: Color,
+    ubahnProgress: Float,
+    tramProgress: Float,
+    busProgress: Float,
+    cloudDrift: Float,
+    starTwinkle: Float,
+) {
     Canvas(modifier = modifier.fillMaxSize()) {
         val w = size.width
         val h = size.height
-        // Reference viewport in HTML prototype is 390 x 844; scale horizontally & anchor skyline at bottom
         val sx = w / 390f
         fun x(v: Float) = v * sx
-        // Anchor bottom skyline so y=844 maps to canvas bottom h
         fun y(v: Float) = h - (844f - v) * sx
 
-        // 1. Sky gradient
         drawRect(
             brush = Brush.verticalGradient(listOf(skyTop, skyBottom)),
             size = size,
         )
 
-        // 2. Celestial body + clouds (day) or stars (night)
         if (!isNight) {
             drawCircle(
                 color = Color(0xFFFFD97A),
@@ -131,7 +230,6 @@ fun ViennaSkylineBackground(
             }
         }
 
-        // 3. Riesenrad (Prater Ferris wheel)
         val landmarkColor = if (isNight) Color(0xFF1D2752) else Color(0xFFB7CBE0)
         val wheelCenter = Offset(x(78f), y(600f))
         val wheelR = x(70f)
@@ -155,7 +253,6 @@ fun ViennaSkylineBackground(
         drawLine(landmarkColor, wheelCenter, Offset(x(38f), y(720f)), strokeWidth = x(4f))
         drawLine(landmarkColor, wheelCenter, Offset(x(118f), y(720f)), strokeWidth = x(4f))
 
-        // 4. Stephansdom silhouette
         val domPath = Path().apply {
             moveTo(x(262f), y(730f))
             lineTo(x(262f), y(600f))
@@ -172,7 +269,6 @@ fun ViennaSkylineBackground(
         }
         drawPath(domPath, color = landmarkColor)
 
-        // 5. Buildings + lit windows
         val bldgColor = if (isNight) Color(0xFF2A3566) else Color(0xFF94ABC6)
         val windowColor = if (isNight) Color(0xFFFFD97A) else Color(0xFFEAF6FF)
         val buildings = listOf(
@@ -203,29 +299,24 @@ fun ViennaSkylineBackground(
             }
         }
 
-        // 6. Viaduct (U-Bahn bridge)
         val viaductColor = Color(0xFF7B6F68)
         drawRect(viaductColor, Offset(0f, y(742f)), Size(w, x(8f)))
         listOf(18f, 90f, 162f, 234f, 306f, 378f).forEach { px ->
             drawRect(viaductColor, Offset(x(px), y(750f)), Size(x(10f), x(26f)))
         }
 
-        // 7. Road + tram rails
         val roadColor = if (isNight) Color(0xFF171B2C) else Color(0xFF6D7480)
         drawRect(roadColor, Offset(0f, y(774f)), Size(w, h - y(774f)))
         drawRect(Color(0xFFAAAABB), Offset(0f, y(811f)), Size(w, x(2f)))
 
-        // 8. Animated Silberpfeil U-Bahn on viaduct (left -> right)
         val ubahnX = -280f + ubahnProgress * 680f
-        drawUbahn(ubahnX, ::x, ::y, sx, windowColor)
+        drawUbahn(ubahnX, ::x, ::y, windowColor)
 
-        // 9. Animated red Wiener Straßenbahn (left -> right)
         val tramX = -180f + tramProgress * 580f
-        drawTram(tramX, ::x, ::y, sx, windowColor)
+        drawTram(tramX, ::x, ::y, windowColor)
 
-        // 10. Animated red Wiener Linien Bus (right -> left)
         val busX = 400f - busProgress * 520f
-        drawBus(busX, ::x, ::y, sx, windowColor)
+        drawBus(busX, ::x, ::y, windowColor)
     }
 }
 
@@ -233,7 +324,6 @@ private fun DrawScope.drawUbahn(
     baseX: Float,
     x: (Float) -> Float,
     y: (Float) -> Float,
-    sx: Float,
     windowColor: Color,
 ) {
     for (car in 0..2) {
@@ -268,7 +358,6 @@ private fun DrawScope.drawTram(
     baseX: Float,
     x: (Float) -> Float,
     y: (Float) -> Float,
-    sx: Float,
     windowColor: Color,
 ) {
     for (car in 0..2) {
@@ -296,7 +385,6 @@ private fun DrawScope.drawTram(
         drawCircle(Color(0xFF1D1D22), x(4f), Offset(x(cx + 12f), y(809f)))
         drawCircle(Color(0xFF1D1D22), x(4f), Offset(x(cx + 42f), y(809f)))
     }
-    // Pantograph on middle car
     val pPath = Path().apply {
         moveTo(x(baseX + 70f), y(778f))
         lineTo(x(baseX + 80f), y(766f))
@@ -309,7 +397,6 @@ private fun DrawScope.drawBus(
     baseX: Float,
     x: (Float) -> Float,
     y: (Float) -> Float,
-    sx: Float,
     windowColor: Color,
 ) {
     drawRoundRect(

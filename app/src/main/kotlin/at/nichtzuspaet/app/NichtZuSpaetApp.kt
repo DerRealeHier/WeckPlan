@@ -33,6 +33,7 @@ class NichtZuSpaetApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        at.nichtzuspaet.app.data.AppLogger.init(this, isEnabled = false)
         container = AppContainer(this)
         AlarmForegroundService.ensureNotificationChannels(this)
     }

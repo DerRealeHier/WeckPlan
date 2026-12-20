@@ -106,8 +106,8 @@ private fun NichtZuSpaetRoot(
     val showBottomNav = currentScreen is AppScreen.List || currentScreen is AppScreen.Places || currentScreen is AppScreen.Settings
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // Persistent animated Vienna skyline behind all screens (120 Hz on Pixel 8a)
-        ViennaSkylineBackground()
+        // Configurable background (Animated Skyline, Static Skyline, Material, or Liquid Style)
+        ViennaSkylineBackground(style = settings.backgroundStyle)
 
         Crossfade(targetState = currentScreen, label = "screen_crossfade") { screen ->
             when (screen) {
@@ -195,6 +195,8 @@ private fun NichtZuSpaetRoot(
                     settings = settings,
                     onSetTheme = { viewModel.setTheme(it) },
                     onToggleTheme = { viewModel.toggleTheme() },
+                    onSetBackgroundStyle = { viewModel.setBackgroundStyle(it) },
+                    onSetDebugLogging = { viewModel.setDebugLoggingEnabled(it) },
                     onSetCityPreset = { viewModel.setCityPreset(it) },
                     onUpdateDefaults = { prep, buf, maxPull -> viewModel.updateDefaults(prep, buf, maxPull) },
                     onApplyDefaultsToAllAlarms = { prep, buf, maxPull ->
