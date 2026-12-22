@@ -84,8 +84,8 @@ fun AlarmEditorScreen(
     onToggleTheme: () -> Unit,
     onSearchPlaces: suspend (String) -> List<Place>,
     onPreviewRoutes: suspend (
-        OriginType, Place, Place, Int, Int, Int, Set<Int>
-    ) -> Result<List<TransitItinerary>>,
+        OriginType, Place, Place, Int, Int, Int, Int, Set<Int>, Boolean
+    ) -> Result<at.nichtzuspaet.app.data.RoutePreviewResult>,
     onSave: (TransitAlarm) -> Unit,
     onDelete: ((String) -> Unit)? = null,
     onTestRinging: ((TransitAlarm) -> Unit)? = null,
@@ -129,19 +129,45 @@ fun AlarmEditorScreen(
     // Live preview state
     var previewItinerary by remember { mutableStateOf(existingAlarm?.selectedItinerary) }
     var previewAlternatives by remember { mutableStateOf(existingAlarm?.alternativeItineraries.orEmpty()) }
+    var previewUntisNote by remember { mutableStateOf(existingAlarm?.untisNote) }
+    var effectiveHour by remember { mutableIntStateOf(targetHour) }
+    var effectiveMinute by remember { mutableIntStateOf(targetMinute) }
     var previewLoading by remember { mutableStateOf(false) }
     var previewError by remember { mutableStateOf<String?>(null) }
     var isSaving by remember { mutableStateOf(false) }
 
-    LaunchedEffect(originType, originPlace, destinationPlace, targetHour, targetMinute, arrivalBuffer, repeatDays) {
+    LaunchedEffect(
+        originType,
+        originPlace,
+        destinationPlace,
+        targetHour,
+        targetMinute,
+        arrivalBuffer,
+        prepLead,
+        repeatDays,
+        useUntisTimetable,
+    ) {
         previewLoading = true
         previewError = null
         delay(350) // debounce rapid edits
-        val res = onPreviewRoutes(originType, originPlace, destinationPlace, targetHour, targetMinute, arrivalBuffer, repeatDays)
-        res.onSuccess { list ->
-            previewItinerary = list.firstOrNull()
-            previewAlternatives = list.drop(1)
-            if (list.isEmpty()) previewError = "Keine Verbindung gefunden"
+        val res = onPreviewRoutes(
+            originType,
+            originPlace,
+            destinationPlace,
+            targetHour,
+            targetMinute,
+            arrivalBuffer,
+            prepLead,
+            repeatDays,
+            useUntisTimetable,
+        )
+        res.onSuccess { preview ->
+            previewItinerary = preview.itineraries.firstOrNull()
+            previewAlternatives = preview.itineraries.drop(1)
+            previewUntisNote = preview.untisNote
+            effectiveHour = preview.effectiveArrivalHour
+            effectiveMinute = preview.effectiveArrivalMinute
+            if (preview.itineraries.isEmpty()) previewError = "Keine Verbindung gefunden"
         }.onFailure {
             previewError = "Offline — nutzt sichere Schätzung"
         }
@@ -195,7 +221,7 @@ fun AlarmEditorScreen(
             departureReminderMinutesBeforeVehicle = departureReminderMinutes,
             liveCompanionEnabled = liveCompanionEnabled,
             useUntisTimetable = useUntisTimetable,
-            untisNote = existingAlarm?.untisNote,
+            untisNote = previewUntisNote ?: existingAlarm?.untisNote,
             selectedItinerary = previewItinerary,
             alternativeItineraries = previewAlternatives,
         )
@@ -345,9 +371,30 @@ fun AlarmEditorScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Ankunft", color = palette.muted, fontFamily = ManropeFontFamily, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (useUntisTimetable) "Stundenbeginn (via WebUntis)" else "Ankunft",
+                            color = palette.muted,
+                            fontFamily = ManropeFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp,
+                        )
+                        if (useUntisTimetable) {
+                            Text(
+                                text = previewUntisNote ?: "Ersatzzeit: %02d:%02d".format(targetHour, targetMinute),
+                                color = palette.accent,
+                                fontFamily = ManropeFontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp,
+                            )
+                        }
+                    }
                     Text(
-                        text = "%02d:%02d".format(targetHour, targetMinute),
+                        text = if (useUntisTimetable) {
+                            "%02d:%02d".format(effectiveHour, effectiveMinute)
+                        } else {
+                            "%02d:%02d".format(targetHour, targetMinute)
+                        },
                         color = palette.accent,
                         fontFamily = ManropeFontFamily,
                         fontWeight = FontWeight.ExtraBold,

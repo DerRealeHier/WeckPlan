@@ -136,8 +136,8 @@ private fun NichtZuSpaetRoot(
                         onBack = { currentScreen = AppScreen.List },
                         onToggleTheme = { viewModel.toggleTheme() },
                         onSearchPlaces = { q -> viewModel.searchPlaces(q) },
-                        onPreviewRoutes = { ot, op, dp, h, m, buf, days ->
-                            viewModel.previewRoutes(ot, op, dp, h, m, buf, days)
+                        onPreviewRoutes = { ot, op, dp, h, m, buf, prep, days, useUntis ->
+                            viewModel.previewRoutes(ot, op, dp, h, m, buf, prep, days, useUntis)
                         },
                         onSave = { updated ->
                             viewModel.saveAlarm(updated) {

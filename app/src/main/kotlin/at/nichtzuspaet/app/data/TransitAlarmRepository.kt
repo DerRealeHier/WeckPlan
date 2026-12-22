@@ -12,6 +12,13 @@ import kotlinx.coroutines.flow.first
 import java.time.LocalTime
 import java.time.ZonedDateTime
 
+data class RoutePreviewResult(
+    val itineraries: List<TransitItinerary>,
+    val effectiveArrivalHour: Int,
+    val effectiveArrivalMinute: Int,
+    val untisNote: String?,
+)
+
 class TransitAlarmRepository(
     private val database: LocalDatabase,
     private val apiClient: TransitApiClient,
@@ -50,6 +57,8 @@ class TransitAlarmRepository(
 
     /**
      * Fetches live itineraries for preview in the Editor or Route Detail screen.
+     * When [useUntisTimetable] is true, resolves the real WebUntis lesson start time first
+     * and plans arrival for (lessonStart - arrivalBufferMinutes).
      */
     suspend fun previewRoutes(
         originType: OriginType,
@@ -58,13 +67,60 @@ class TransitAlarmRepository(
         targetArrivalHour: Int,
         targetArrivalMinute: Int,
         arrivalBufferMinutes: Int,
+        prepLeadMinutes: Int,
         repeatDays: Set<Int>,
-    ): Result<List<TransitItinerary>> {
+        useUntisTimetable: Boolean,
+    ): Result<RoutePreviewResult> {
         val (fromLat, fromLon) = resolveOriginCoordinates(originType, originPlace)
-        val nextArrival = AlarmCalculator.nextTargetArrival(targetArrivalHour, targetArrivalMinute, repeatDays)
-        val deadline = AlarmCalculator.effectiveArrivalDeadline(nextArrival, arrivalBufferMinutes)
+        val now = ZonedDateTime.now(AlarmCalculator.VIENNA_ZONE)
+        val minLead = (prepLeadMinutes + arrivalBufferMinutes + 10).toLong()
+        var targetArrival = AlarmCalculator.nextTargetArrival(
+            targetHour = targetArrivalHour,
+            targetMinute = targetArrivalMinute,
+            repeatDays = repeatDays,
+            now = now,
+            minMinutesBeforeArrival = minLead,
+        )
+        var untisNote: String? = null
+
+        if (useUntisTimetable) {
+            val untisConfig = runCatching { settingsStore.settings.first().untisConfig }.getOrNull()
+            if (untisConfig != null && untisConfig.connected) {
+                val targetDate = targetArrival.toLocalDate()
+                val liveResult = untisClient.fetchDayResolution(untisConfig, targetDate)
+                val res = liveResult.getOrNull()?.also {
+                    database.saveUntisDayCache(targetDate, it)
+                } ?: database.getUntisDayCache(targetDate)?.also {
+                    AppLogger.log("Untis", "Preview nutzt Offline-Cache für $targetDate")
+                }
+
+                if (res != null) {
+                    untisNote = if (liveResult.isFailure) "${res.note} (Offline)" else res.note
+                    if (res.firstActiveHour != null && res.firstActiveMinute != null) {
+                        targetArrival = targetArrival
+                            .with(LocalTime.of(res.firstActiveHour, res.firstActiveMinute))
+                            .withSecond(0)
+                            .withNano(0)
+                    } else if (!res.hasLessons) {
+                        untisNote = "WebUntis: Frei am ${targetDate.dayOfMonth}.${targetDate.monthValue}. (Ersatzzeit)"
+                    }
+                } else {
+                    val err = liveResult.exceptionOrNull()?.message ?: "nicht erreichbar"
+                    AppLogger.log("Untis", "Preview-Abruf fehlgeschlagen: $err")
+                    untisNote = "WebUntis-Fehler ($err) → Ersatzzeit"
+                }
+            }
+        }
+
+        val deadline = AlarmCalculator.effectiveArrivalDeadline(targetArrival, arrivalBufferMinutes)
         return runCatching {
-            apiClient.planRoutes(fromLat, fromLon, destinationPlace.lat, destinationPlace.lon, deadline)
+            val routes = apiClient.planRoutes(fromLat, fromLon, destinationPlace.lat, destinationPlace.lon, deadline)
+            RoutePreviewResult(
+                itineraries = routes,
+                effectiveArrivalHour = targetArrival.hour,
+                effectiveArrivalMinute = targetArrival.minute,
+                untisNote = untisNote,
+            )
         }
     }
 
@@ -208,11 +264,14 @@ class TransitAlarmRepository(
             val untisConfig = runCatching { settingsStore.settings.first().untisConfig }.getOrNull()
             if (untisConfig != null && untisConfig.connected) {
                 val targetDate = targetArrival.toLocalDate()
-                val liveRes = untisClient.fetchDayResolution(untisConfig, targetDate).getOrNull()
+                val liveResult = untisClient.fetchDayResolution(untisConfig, targetDate)
+                val liveRes = liveResult.getOrNull()
                 val res = if (liveRes != null) {
                     database.saveUntisDayCache(targetDate, liveRes)
                     liveRes
                 } else {
+                    val err = liveResult.exceptionOrNull()?.message ?: "offline"
+                    AppLogger.log("Untis", "Live-Abruf fehlgeschlagen ($err), prüfe Offline-Cache für $targetDate")
                     database.getUntisDayCache(targetDate)?.also {
                         AppLogger.log("Untis", "Offline-Cache für $targetDate verwendet")
                     }
@@ -243,7 +302,12 @@ class TransitAlarmRepository(
                             }
                             targetArrival = untisStart
                         }
+                    } else if (!res.hasLessons) {
+                        untisNote = "WebUntis: Frei am ${targetDate.dayOfMonth}.${targetDate.monthValue}. (Ersatzzeit)"
                     }
+                } else {
+                    val err = liveResult.exceptionOrNull()?.message ?: "offline"
+                    untisNote = "WebUntis nicht erreichbar ($err)"
                 }
             }
         }

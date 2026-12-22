@@ -216,8 +216,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         targetArrivalHour: Int,
         targetArrivalMinute: Int,
         arrivalBufferMinutes: Int,
+        prepLeadMinutes: Int,
         repeatDays: Set<Int>,
-    ): Result<List<TransitItinerary>> {
+        useUntisTimetable: Boolean,
+    ): Result<at.nichtzuspaet.app.data.RoutePreviewResult> {
         return repository.previewRoutes(
             originType = originType,
             originPlace = originPlace,
@@ -225,7 +227,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             targetArrivalHour = targetArrivalHour,
             targetArrivalMinute = targetArrivalMinute,
             arrivalBufferMinutes = arrivalBufferMinutes,
+            prepLeadMinutes = prepLeadMinutes,
             repeatDays = repeatDays,
+            useUntisTimetable = useUntisTimetable,
         )
     }
 

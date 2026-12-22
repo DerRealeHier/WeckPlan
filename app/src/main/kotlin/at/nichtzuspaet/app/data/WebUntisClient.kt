@@ -267,11 +267,19 @@ class WebUntisClient(
                 val body = res.body?.string().orEmpty()
                 val root = json.parseToJsonElement(body).jsonObject
                 if (root["error"] != null) {
-                    error(root["error"].toString())
+                    val errMsg = (root["error"] as? JsonObject)?.get("message")?.jsonPrimitive?.contentOrNull
+                        ?: root["error"].toString()
+                    error(errMsg)
                 }
-                val arr = root["result"] as? JsonArray ?: JsonArray(emptyList())
+                val resultEl = root["result"]
+                val arr = when (resultEl) {
+                    is JsonArray -> resultEl
+                    is JsonObject -> resultEl["timetable"] as? JsonArray ?: JsonArray(emptyList())
+                    else -> JsonArray(emptyList())
+                }
                 arr.mapNotNull { parseLesson(it.jsonObject) }
             }
+            AppLogger.log("Untis", "Stundenplan für $date geladen: ${lessons.size} Einträge")
 
             // Best-effort logout
             runCatching {
