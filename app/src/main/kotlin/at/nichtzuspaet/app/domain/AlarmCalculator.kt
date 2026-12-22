@@ -28,28 +28,34 @@ object AlarmCalculator {
     private val TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
 
     /**
-     * Computes the next target arrival date-time strictly in the future (giving enough room
-     * for at least a minimal alarm unless it already passed today).
+     * Computes the next target arrival date-time strictly in the future such that the
+     * resulting wake-up time (approximately targetArrival - arrivalBuffer - estimatedTrip - prepLead)
+     * is still in the future. Pass [startFromTomorrow] = true after the user dismisses today's alarm.
      */
     fun nextTargetArrival(
         targetHour: Int,
         targetMinute: Int,
         repeatDays: Set<Int>,
         now: ZonedDateTime = ZonedDateTime.now(VIENNA_ZONE),
+        minMinutesBeforeArrival: Long = 5L,
+        startFromTomorrow: Boolean = false,
     ): ZonedDateTime {
         val targetTime = LocalTime.of(targetHour.coerceIn(0, 23), targetMinute.coerceIn(0, 59))
+        val minStartOffset = if (startFromTomorrow) 1L else 0L
+        val earliestAllowedArrival = now.plusMinutes(minMinutesBeforeArrival.coerceAtLeast(1L))
+
         if (repeatDays.isEmpty()) {
-            val todayCandidate = now.with(targetTime).withSecond(0).withNano(0)
-            return if (todayCandidate.isAfter(now.plusMinutes(5))) {
-                todayCandidate
+            val candidate = now.plusDays(minStartOffset).with(targetTime).withSecond(0).withNano(0)
+            return if (candidate.isAfter(earliestAllowedArrival)) {
+                candidate
             } else {
-                todayCandidate.plusDays(1)
+                candidate.plusDays(1)
             }
         }
-        for (offset in 0L..7L) {
+        for (offset in minStartOffset..8L) {
             val candidate = now.plusDays(offset).with(targetTime).withSecond(0).withNano(0)
             val isoDay = candidate.dayOfWeek.value
-            if (isoDay in repeatDays && candidate.isAfter(now.plusMinutes(5))) {
+            if (isoDay in repeatDays && candidate.isAfter(earliestAllowedArrival)) {
                 return candidate
             }
         }

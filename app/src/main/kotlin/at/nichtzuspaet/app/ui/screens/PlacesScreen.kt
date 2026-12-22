@@ -61,9 +61,9 @@ fun PlacesScreen(
     val otherPlaces = places.filter { !it.isHome }
 
     var editingPlace by remember { mutableStateOf<Place?>(null) }
-    var addingNewPlace by remember { mutableStateOf(false) }
-    var newPlaceLabel by remember { mutableStateOf("") }
     var searchingForNewPlace by remember { mutableStateOf(false) }
+    var pickedNewPlace by remember { mutableStateOf<Place?>(null) }
+    var newPlaceLabel by remember { mutableStateOf("") }
 
     LazyColumn(
         modifier = Modifier
@@ -208,8 +208,9 @@ fun PlacesScreen(
             PrimaryPillButton(
                 text = "+ Neuer Ort",
                 onClick = {
+                    pickedNewPlace = null
                     newPlaceLabel = ""
-                    addingNewPlace = true
+                    searchingForNewPlace = true
                 },
             )
         }
@@ -218,7 +219,7 @@ fun PlacesScreen(
     val editTarget = editingPlace
     if (editTarget != null) {
         PlaceSearchDialog(
-            title = "Adresse für „${editTarget.label}“ wählen",
+            title = "Adresse für „${editTarget.label}“ suchen",
             allowGps = false,
             savedPlaces = places,
             onSearch = onSearchPlaces,
@@ -237,55 +238,78 @@ fun PlacesScreen(
         )
     }
 
-    if (addingNewPlace) {
-        AlertDialog(
-            onDismissRequest = { addingNewPlace = false },
-            title = { Text("Neuer Lieblingsort", fontFamily = ManropeFontFamily, fontWeight = FontWeight.ExtraBold) },
-            text = {
-                OutlinedTextField(
-                    value = newPlaceLabel,
-                    onValueChange = { newPlaceLabel = it },
-                    placeholder = { Text("z. B. Gym, Eltern, Büro…") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = newPlaceLabel.trim().isNotEmpty(),
-                    onClick = {
-                        addingNewPlace = false
-                        searchingForNewPlace = true
-                    },
-                ) { Text("Adresse suchen") }
-            },
-            dismissButton = {
-                TextButton(onClick = { addingNewPlace = false }) { Text("Abbrechen") }
-            },
-        )
-    }
-
+    // Step 1: Search the actual address or transit stop FIRST (no confusion!)
     if (searchingForNewPlace) {
         PlaceSearchDialog(
-            title = "Adresse für „${newPlaceLabel.trim()}“",
+            title = "1. Adresse oder Haltestelle suchen",
             allowGps = false,
             savedPlaces = emptyList(),
             onSearch = onSearchPlaces,
             onSelectGps = {},
             onSelectPlace = { picked ->
-                onSavePlace(
-                    Place(
-                        id = UUID.randomUUID().toString(),
-                        label = newPlaceLabel.trim(),
-                        name = picked.name,
-                        lat = picked.lat,
-                        lon = picked.lon,
-                        isHome = false,
-                    )
-                )
                 searchingForNewPlace = false
+                pickedNewPlace = picked
+                newPlaceLabel = picked.label
             },
             onDismiss = { searchingForNewPlace = false },
+        )
+    }
+
+    // Step 2: Optional short label (already pre-filled with the picked address/stop + quick chips!)
+    val picked = pickedNewPlace
+    if (picked != null) {
+        AlertDialog(
+            onDismissRequest = { pickedNewPlace = null },
+            title = { Text("2. Kurzname für diesen Ort", fontFamily = ManropeFontFamily, fontWeight = FontWeight.ExtraBold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = picked.name,
+                        fontFamily = ManropeFontFamily,
+                        fontSize = 12.sp,
+                    )
+                    OutlinedTextField(
+                        value = newPlaceLabel,
+                        onValueChange = { newPlaceLabel = it },
+                        label = { Text("Name (z. B. Schule, Arbeit, Gym)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        listOf("Schule", "Uni", "Arbeit", "Gym").forEach { quick ->
+                            SecondaryPillButton(
+                                text = quick,
+                                onClick = { newPlaceLabel = quick },
+                                minHeight = 32.dp,
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = newPlaceLabel.trim().isNotEmpty(),
+                    onClick = {
+                        onSavePlace(
+                            Place(
+                                id = UUID.randomUUID().toString(),
+                                label = newPlaceLabel.trim(),
+                                name = picked.name,
+                                lat = picked.lat,
+                                lon = picked.lon,
+                                isHome = false,
+                            )
+                        )
+                        pickedNewPlace = null
+                    },
+                ) { Text("Speichern") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pickedNewPlace = null }) { Text("Abbrechen") }
+            },
         )
     }
 }

@@ -129,9 +129,17 @@ class TransitAlarmRepository(
         database.deleteAlarm(alarmId)
     }
 
-    suspend fun refreshAlarmLive(alarmId: String, isLiveBackgroundRecheck: Boolean): TransitAlarm? {
+    suspend fun refreshAlarmLive(
+        alarmId: String,
+        isLiveBackgroundRecheck: Boolean,
+        startFromTomorrow: Boolean = false,
+    ): TransitAlarm? {
         val existing = database.getAlarmById(alarmId) ?: return null
-        val updated = calculateAndApplyRoute(existing, isLiveBackgroundRecheck = isLiveBackgroundRecheck)
+        val updated = calculateAndApplyRoute(
+            alarm = existing,
+            isLiveBackgroundRecheck = isLiveBackgroundRecheck,
+            startFromTomorrow = startFromTomorrow,
+        )
         database.saveAlarm(updated)
         if (updated.enabled) {
             alarmScheduler.scheduleAlarm(updated)
@@ -139,42 +147,87 @@ class TransitAlarmRepository(
         return updated
     }
 
+    /**
+     * Prefetches tomorrow's WebUntis timetable & transit routes for all enabled alarms while online,
+     * purges expired cache entries, and guarantees every enabled alarm is scheduled in AlarmManager.
+     */
+    suspend fun prefetchForOfflineAndEnsureScheduled() {
+        database.purgeExpiredUntisCache()
+        val nowMillis = System.currentTimeMillis()
+        val enabledAlarms = database.getAllAlarmsSnapshot().filter { it.enabled }
+        for (alarm in enabledAlarms) {
+            val wakeMs = alarm.scheduledWakeEpochMillis
+            val needsRollover = wakeMs == null || wakeMs <= nowMillis + 30_000L
+            val refreshed = calculateAndApplyRoute(
+                alarm = alarm,
+                isLiveBackgroundRecheck = !needsRollover,
+                startFromTomorrow = false,
+            )
+            database.saveAlarm(refreshed)
+            alarmScheduler.scheduleAlarm(refreshed)
+        }
+        AppLogger.log("Prefetch", "Offline-Sync & Alarm-Check für ${enabledAlarms.size} aktive Wecker abgeschlossen")
+    }
+
     fun rescheduleAllEnabledAlarms() {
+        database.purgeExpiredUntisCache()
+        val nowMillis = System.currentTimeMillis()
         database.getAllAlarmsSnapshot()
             .filter { it.enabled }
-            .forEach { alarmScheduler.scheduleAlarm(it) }
+            .forEach { alarm ->
+                if (alarm.scheduledWakeEpochMillis != null && alarm.scheduledWakeEpochMillis > nowMillis + 15_000L) {
+                    alarmScheduler.scheduleAlarm(alarm)
+                }
+            }
     }
 
     private suspend fun calculateAndApplyRoute(
         alarm: TransitAlarm,
         isLiveBackgroundRecheck: Boolean,
+        startFromTomorrow: Boolean = false,
     ): TransitAlarm {
         val (fromLat, fromLon) = resolveOriginCoordinates(alarm.originType, alarm.originPlace)
         val now = ZonedDateTime.now(AlarmCalculator.VIENNA_ZONE)
+        val nowMillis = now.toInstant().toEpochMilli()
+
+        // Ensure we pick an arrival day where the wake-up time itself is still in the future!
+        val minLeadBeforeArrival = (alarm.prepLeadMinutes + alarm.arrivalBufferMinutes + 10).toLong()
         var targetArrival = AlarmCalculator.nextTargetArrival(
-            alarm.targetArrivalHour,
-            alarm.targetArrivalMinute,
-            alarm.repeatDays,
-            now,
+            targetHour = alarm.targetArrivalHour,
+            targetMinute = alarm.targetArrivalMinute,
+            repeatDays = alarm.repeatDays,
+            now = now,
+            minMinutesBeforeArrival = if (isLiveBackgroundRecheck) 5L else minLeadBeforeArrival,
+            startFromTomorrow = startFromTomorrow,
         )
         var untisNote: String? = null
         var untisShiftedLater = false
 
-        // Optional WebUntis timetable auto-adjustment (handles cancelled 1st/2nd lessons!)
+        // Optional WebUntis timetable auto-adjustment with offline cache fallback!
         if (alarm.useUntisTimetable) {
             val untisConfig = runCatching { settingsStore.settings.first().untisConfig }.getOrNull()
             if (untisConfig != null && untisConfig.connected) {
-                val res = untisClient.fetchDayResolution(untisConfig, targetArrival.toLocalDate()).getOrNull()
+                val targetDate = targetArrival.toLocalDate()
+                val liveRes = untisClient.fetchDayResolution(untisConfig, targetDate).getOrNull()
+                val res = if (liveRes != null) {
+                    database.saveUntisDayCache(targetDate, liveRes)
+                    liveRes
+                } else {
+                    database.getUntisDayCache(targetDate)?.also {
+                        AppLogger.log("Untis", "Offline-Cache für $targetDate verwendet")
+                    }
+                }
                 if (res != null) {
-                    untisNote = res.note
+                    untisNote = if (liveRes == null) "${res.note} (Offline)" else res.note
                     if (res.allCancelled) {
-                        // Skip this cancelled school day if recurring, or keep note visible
                         if (alarm.repeatDays.isNotEmpty()) {
                             targetArrival = AlarmCalculator.nextTargetArrival(
-                                alarm.targetArrivalHour,
-                                alarm.targetArrivalMinute,
-                                alarm.repeatDays,
-                                targetArrival.plusDays(1).withHour(0).withMinute(1),
+                                targetHour = alarm.targetArrivalHour,
+                                targetMinute = alarm.targetArrivalMinute,
+                                repeatDays = alarm.repeatDays,
+                                now = targetArrival.plusDays(1).withHour(0).withMinute(1),
+                                minMinutesBeforeArrival = 5L,
+                                startFromTomorrow = false,
                             )
                             untisNote = "Heute entfallen → nächster Schultag"
                             untisShiftedLater = true
@@ -202,12 +255,11 @@ class TransitAlarmRepository(
         }.getOrNull()
 
         val primary = fetched?.firstOrNull()
-        return if (primary != null) {
+        val resultAlarm = if (primary != null) {
             AppLogger.log(
                 "Alarm",
                 "Route für '${alarm.destinationPlace.label}' berechnet (${primary.durationMinutes} min, ${primary.transfers} Umstiege, recheck=$isLiveBackgroundRecheck)",
             )
-            // If WebUntis shifted the school start later because 1st lesson is cancelled, allow sleeping longer!
             val computed = AlarmCalculator.computeSchedule(
                 itinerary = primary,
                 prepLeadMinutes = alarm.prepLeadMinutes,
@@ -240,6 +292,14 @@ class TransitAlarmRepository(
                 untisNote = untisNote,
             )
         }
+
+        // Final safety net: if the computed wake time is already in the past for a non-recheck, roll over to tomorrow!
+        val finalWake = resultAlarm.scheduledWakeEpochMillis
+        if (!isLiveBackgroundRecheck && !startFromTomorrow && finalWake != null && finalWake <= nowMillis + 30_000L) {
+            AppLogger.log("Alarm", "Weckzeit lag in Vergangenheit → plane automatisch für nächsten Tag")
+            return calculateAndApplyRoute(alarm, isLiveBackgroundRecheck = false, startFromTomorrow = true)
+        }
+        return resultAlarm
     }
 
     private fun resolveOriginCoordinates(originType: OriginType, fallbackPlace: Place): Pair<Double, Double> {

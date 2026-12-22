@@ -223,4 +223,32 @@ class AlarmCalculatorTest {
         assertFalse(AppUpdater.isTrustedGitHubDownloadUrl("http://github.com/evil.apk"))
         assertFalse(AppUpdater.isTrustedGitHubDownloadUrl("https://evil.com/WeckPlan.apk"))
     }
+
+    @Test
+    fun `nextTargetArrival rolls over to tomorrow after dismissing morning alarm`() {
+        // Monday 2026-12-21 at 06:45, alarm is Mon-Fri for 09:00 arrival
+        val mondayMorning = ZonedDateTime.of(2026, 12, 21, 6, 45, 0, 0, AlarmCalculator.VIENNA_ZONE)
+        val nextAfterWake = AlarmCalculator.nextTargetArrival(
+            targetHour = 9,
+            targetMinute = 0,
+            repeatDays = setOf(1, 2, 3, 4, 5),
+            now = mondayMorning,
+            minMinutesBeforeArrival = 5L,
+            startFromTomorrow = true,
+        )
+        assertEquals(22, nextAfterWake.dayOfMonth) // Tuesday!
+        assertEquals(9, nextAfterWake.hour)
+
+        // Also if it's 07:30 Monday and prep+trip needs 135 min, today's 09:00 is too soon -> rolls to Tuesday!
+        val monday0730 = ZonedDateTime.of(2026, 12, 21, 7, 30, 0, 0, AlarmCalculator.VIENNA_ZONE)
+        val nextWithLead = AlarmCalculator.nextTargetArrival(
+            targetHour = 9,
+            targetMinute = 0,
+            repeatDays = setOf(1, 2, 3, 4, 5),
+            now = monday0730,
+            minMinutesBeforeArrival = 135L,
+            startFromTomorrow = false,
+        )
+        assertEquals(22, nextWithLead.dayOfMonth) // Tuesday!
+    }
 }

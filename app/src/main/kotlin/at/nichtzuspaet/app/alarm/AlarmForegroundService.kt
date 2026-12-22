@@ -199,11 +199,15 @@ class AlarmForegroundService : Service() {
                 runCatching { startForegroundService(cdIntent) }
             }
 
-            // 3. If recurring, plan next occurrence; if one-time, disable
+            // 3. If recurring, plan STRICTLY for the next valid day (starting tomorrow!)
             if (alarm.repeatDays.isEmpty()) {
                 app.container.repository.toggleAlarm(alarm.id, false)
             } else {
-                app.container.repository.refreshAlarmLive(alarm.id, isLiveBackgroundRecheck = false)
+                app.container.repository.refreshAlarmLive(
+                    alarmId = alarm.id,
+                    isLiveBackgroundRecheck = false,
+                    startFromTomorrow = true,
+                )
             }
             OeffiWidgetProvider.updateAll(this@AlarmForegroundService)
         }

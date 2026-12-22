@@ -11,14 +11,16 @@ import at.nichtzuspaet.app.model.Place
 import at.nichtzuspaet.app.model.TransitAlarm
 import at.nichtzuspaet.app.model.TransitItinerary
 import at.nichtzuspaet.app.model.TransitLeg
+import at.nichtzuspaet.app.model.UntisDayResolution
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.time.LocalDate
 import java.time.ZonedDateTime
 
-class LocalDatabase(context: Context) : SQLiteOpenHelper(context, "nicht_zu_spaet.db", null, 1) {
+class LocalDatabase(context: Context) : SQLiteOpenHelper(context, "nicht_zu_spaet.db", null, 2) {
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -47,15 +49,66 @@ class LocalDatabase(context: Context) : SQLiteOpenHelper(context, "nicht_zu_spae
         )
         db.execSQL(
             """
-            CREATE TABLE alarms (
+            CREATE TABLE IF NOT EXISTS alarms (
                 id TEXT PRIMARY KEY,
+                payload TEXT NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS untis_day_cache (
+                date_iso TEXT PRIMARY KEY,
                 payload TEXT NOT NULL
             )
             """.trimIndent()
         )
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS untis_day_cache (
+                    date_iso TEXT PRIMARY KEY,
+                    payload TEXT NOT NULL
+                )
+                """.trimIndent()
+            )
+        }
+    }
+
+    fun saveUntisDayCache(date: LocalDate, resolution: UntisDayResolution) {
+        val cv = ContentValues().apply {
+            put("date_iso", date.toString())
+            put("payload", json.encodeToString(resolution))
+        }
+        writableDatabase.insertWithOnConflict("untis_day_cache", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        purgeExpiredUntisCache()
+    }
+
+    fun getUntisDayCache(date: LocalDate): UntisDayResolution? {
+        purgeExpiredUntisCache()
+        readableDatabase.rawQuery(
+            "SELECT payload FROM untis_day_cache WHERE date_iso = ?",
+            arrayOf(date.toString()),
+        ).use { cursor ->
+            if (cursor.moveToFirst()) {
+                return runCatching { json.decodeFromString<UntisDayResolution>(cursor.getString(0)) }.getOrNull()
+            }
+        }
+        return null
+    }
+
+    /**
+     * Automatically deletes all cached WebUntis day entries older than today so no stale data piles up.
+     */
+    fun purgeExpiredUntisCache(today: LocalDate = LocalDate.now()) {
+        val deleted = writableDatabase.delete("untis_day_cache", "date_iso < ?", arrayOf(today.toString()))
+        if (deleted > 0) {
+            AppLogger.log("Cache", "$deleted veraltete Offline-Stundenpläne gelöscht")
+        }
+    }
 
     private fun ensureSeedData() {
         if (readPlacesFromDb().isEmpty()) {

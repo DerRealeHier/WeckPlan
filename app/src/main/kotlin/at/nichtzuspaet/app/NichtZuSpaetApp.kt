@@ -36,5 +36,7 @@ class NichtZuSpaetApp : Application() {
         at.nichtzuspaet.app.data.AppLogger.init(this, isEnabled = false)
         container = AppContainer(this)
         AlarmForegroundService.ensureNotificationChannels(this)
+        container.database.purgeExpiredUntisCache()
+        at.nichtzuspaet.app.alarm.OfflinePrefetchWorker.enqueuePeriodic(this)
     }
 }
