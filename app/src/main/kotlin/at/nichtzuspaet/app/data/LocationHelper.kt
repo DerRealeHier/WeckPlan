@@ -17,9 +17,10 @@ class LocationHelper(private val context: Context) {
     }
 
     @SuppressLint("MissingPermission")
-    fun getBestLastKnownCoordinates(): Pair<Double, Double>? {
+    fun getBestLastKnownCoordinates(maxAgeMillis: Long = 10 * 60_000L): Pair<Double, Double>? {
         if (!hasLocationPermission()) return null
         val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
+        val now = System.currentTimeMillis()
         val providers = listOf(
             LocationManager.GPS_PROVIDER,
             LocationManager.NETWORK_PROVIDER,
@@ -28,6 +29,8 @@ class LocationHelper(private val context: Context) {
         var best: Location? = null
         for (provider in providers) {
             val loc = runCatching { lm.getLastKnownLocation(provider) }.getOrNull() ?: continue
+            // Reject stale cached locations (e.g. from yesterday elsewhere in the city!)
+            if (now - loc.time > maxAgeMillis) continue
             if (best == null || loc.time > best.time) {
                 best = loc
             }

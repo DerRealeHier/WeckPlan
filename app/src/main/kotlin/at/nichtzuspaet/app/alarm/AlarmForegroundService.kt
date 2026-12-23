@@ -184,6 +184,7 @@ class AlarmForegroundService : Service() {
                     leaveEpochMillis = leaveMillis,
                     arrivalEpochMillis = arrivalMillis ?: (leaveMillis + 35 * 60_000L),
                     lineSummary = lines.ifBlank { "Öffis" },
+                    activeItinerary = alarm.selectedItinerary,
                     nextStepTitle = nextTitle,
                     nextStepSubtitle = nextSub,
                     departureReminderEpochMillis = depReminderMillis,

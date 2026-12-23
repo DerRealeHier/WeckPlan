@@ -86,9 +86,11 @@ class DepartureCountdownService : Service() {
                     break
                 }
 
-                // Update next-step text locally every 60s (zero network, zero GPS!)
+                // Update next-step text locally every 60s using the SNAPSHOTTED today itinerary
+                // (never reading tomorrow's rescheduled alarm.selectedItinerary!)
+                val tripItin = current.activeItinerary ?: alarm.selectedItinerary
                 val (stepTitle, stepSub) = AlarmCalculator.describeNextStep(
-                    itinerary = alarm.selectedItinerary,
+                    itinerary = tripItin,
                     destinationName = alarm.destinationPlace.label,
                     nowMillis = now,
                 )
@@ -148,7 +150,7 @@ class DepartureCountdownService : Service() {
             }
             return
         }
-        val currentItin = alarm.selectedItinerary
+        val currentItin = current.activeItinerary ?: alarm.selectedItinerary
         val hasProblem = forceAlternative ||
             (currentItin?.legs?.any { !it.isWalk && (it.cancelled || it.delayMinutes >= 4) } == true) ||
             (currentItin != null && AlarmCalculator.parseIsoInstant(currentItin.startTimeIso).toEpochMilli() < System.currentTimeMillis() - 60_000L &&
@@ -192,6 +194,7 @@ class DepartureCountdownService : Service() {
             leaveEpochMillis = leaveMs,
             arrivalEpochMillis = arrMs,
             lineSummary = lines,
+            activeItinerary = alt,
             nextStepTitle = stepTitle,
             nextStepSubtitle = stepSub,
             alternativeSuggestion = null,

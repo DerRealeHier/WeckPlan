@@ -261,6 +261,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     leaveEpochMillis = leaveMs,
                     arrivalEpochMillis = arrMs,
                     lineSummary = lines.ifBlank { "Öffis" },
+                    activeItinerary = alarm.selectedItinerary,
                     nextStepTitle = stepTitle,
                     nextStepSubtitle = stepSub,
                     departureReminderEpochMillis = depRem,

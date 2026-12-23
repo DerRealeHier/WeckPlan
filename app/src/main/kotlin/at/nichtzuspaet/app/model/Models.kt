@@ -127,6 +127,7 @@ data class ActiveCountdown(
     val leaveEpochMillis: Long,
     val arrivalEpochMillis: Long,
     val lineSummary: String,
+    val activeItinerary: TransitItinerary? = null,
     val nextStepTitle: String = "",
     val nextStepSubtitle: String = "",
     val alternativeSuggestion: String? = null,

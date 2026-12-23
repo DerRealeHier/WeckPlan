@@ -251,4 +251,28 @@ class AlarmCalculatorTest {
         )
         assertEquals(22, nextWithLead.dayOfMonth) // Tuesday!
     }
+
+    @Test
+    fun `isReasonableArriveBy rejects routes departing in the past`() {
+        val now = ZonedDateTime.of(2026, 12, 23, 11, 0, 0, 0, AlarmCalculator.VIENNA_ZONE)
+        val deadline = now.plusMinutes(45)
+        val pastRoute = TransitItinerary(
+            id = "past",
+            startTimeIso = now.minusMinutes(15).toInstant().toString(),
+            endTimeIso = deadline.toInstant().toString(),
+            durationMinutes = 60,
+            transfers = 1,
+            legs = emptyList(),
+        )
+        val futureRoute = TransitItinerary(
+            id = "future",
+            startTimeIso = now.plusMinutes(10).toInstant().toString(),
+            endTimeIso = deadline.toInstant().toString(),
+            durationMinutes = 35,
+            transfers = 1,
+            legs = emptyList(),
+        )
+        assertFalse(TransitApiClient.isReasonableArriveBy(pastRoute, deadline.toInstant(), now.toInstant()))
+        assertTrue(TransitApiClient.isReasonableArriveBy(futureRoute, deadline.toInstant(), now.toInstant()))
+    }
 }

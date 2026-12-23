@@ -353,11 +353,14 @@ class TransitApiClient(
         fun isReasonableArriveBy(
             itinerary: TransitItinerary,
             deadline: java.time.Instant,
+            now: java.time.Instant = java.time.Instant.now(),
         ): Boolean {
             if (itinerary.durationMinutes > MAX_TRIP_DURATION_MINUTES) return false
+            val start = AlarmCalculator.parseIsoInstant(itinerary.startTimeIso)
+            // Never suggest a route that already departed in the past!
+            if (start.isBefore(now.minusSeconds(60))) return false
             val end = AlarmCalculator.parseIsoInstant(itinerary.endTimeIso)
             val diffMin = Duration.between(deadline, end).toMinutes()
-            // Allow arriving up to 120 min early or at most 45 min late
             return diffMin in -120L..45L
         }
 

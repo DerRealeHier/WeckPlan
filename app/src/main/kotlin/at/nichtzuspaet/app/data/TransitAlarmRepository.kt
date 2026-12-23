@@ -131,7 +131,7 @@ class TransitAlarmRepository(
     suspend fun saveAndScheduleAlarm(alarm: TransitAlarm): TransitAlarm {
         val updated = calculateAndApplyRoute(alarm, isLiveBackgroundRecheck = false)
         database.saveAlarm(updated)
-        if (updated.enabled) {
+        if (updated.enabled && updated.scheduledWakeEpochMillis != null) {
             alarmScheduler.scheduleAlarm(updated)
         } else {
             alarmScheduler.cancelAlarm(updated.id)
@@ -197,8 +197,10 @@ class TransitAlarmRepository(
             startFromTomorrow = startFromTomorrow,
         )
         database.saveAlarm(updated)
-        if (updated.enabled) {
+        if (updated.enabled && updated.scheduledWakeEpochMillis != null) {
             alarmScheduler.scheduleAlarm(updated)
+        } else {
+            alarmScheduler.cancelAlarm(updated.id)
         }
         return updated
     }
@@ -220,7 +222,11 @@ class TransitAlarmRepository(
                 startFromTomorrow = false,
             )
             database.saveAlarm(refreshed)
-            alarmScheduler.scheduleAlarm(refreshed)
+            if (refreshed.scheduledWakeEpochMillis != null) {
+                alarmScheduler.scheduleAlarm(refreshed)
+            } else {
+                alarmScheduler.cancelAlarm(refreshed.id)
+            }
         }
         AppLogger.log("Prefetch", "Offline-Sync & Alarm-Check für ${enabledAlarms.size} aktive Wecker abgeschlossen")
     }
@@ -246,9 +252,20 @@ class TransitAlarmRepository(
         val now = ZonedDateTime.now(AlarmCalculator.VIENNA_ZONE)
         val nowMillis = now.toInstant().toEpochMilli()
 
-        // Ensure we pick an arrival day where the wake-up time itself is still in the future!
+        // Keep existing target day during live background rechecks so a pending same-day alarm
+        // (e.g. waking at 11:00 for late school) is NEVER overwritten with tomorrow!
         val minLeadBeforeArrival = (alarm.prepLeadMinutes + alarm.arrivalBufferMinutes + 10).toLong()
-        var targetArrival = AlarmCalculator.nextTargetArrival(
+        val existingPendingArrival = if (isLiveBackgroundRecheck &&
+            alarm.scheduledWakeEpochMillis != null &&
+            alarm.scheduledWakeEpochMillis > nowMillis + 60_000L &&
+            alarm.scheduledArrivalEpochMillis != null
+        ) {
+            java.time.Instant.ofEpochMilli(alarm.scheduledArrivalEpochMillis).atZone(AlarmCalculator.VIENNA_ZONE)
+        } else {
+            null
+        }
+
+        var targetArrival = existingPendingArrival ?: AlarmCalculator.nextTargetArrival(
             targetHour = alarm.targetArrivalHour,
             targetMinute = alarm.targetArrivalMinute,
             repeatDays = alarm.repeatDays,
@@ -259,40 +276,39 @@ class TransitAlarmRepository(
         var untisNote: String? = null
         var untisShiftedLater = false
 
-        // Optional WebUntis timetable auto-adjustment with offline cache fallback!
+        // Optional WebUntis timetable auto-adjustment:
+        // Skips free days / holidays (0 lessons or all cancelled) up to 14 days ahead so the alarm NEVER rings on free days!
         if (alarm.useUntisTimetable) {
             val untisConfig = runCatching { settingsStore.settings.first().untisConfig }.getOrNull()
             if (untisConfig != null && untisConfig.connected) {
-                val targetDate = targetArrival.toLocalDate()
-                val liveResult = untisClient.fetchDayResolution(untisConfig, targetDate)
-                val liveRes = liveResult.getOrNull()
-                val res = if (liveRes != null) {
-                    database.saveUntisDayCache(targetDate, liveRes)
-                    liveRes
-                } else {
-                    val err = liveResult.exceptionOrNull()?.message ?: "offline"
-                    AppLogger.log("Untis", "Live-Abruf fehlgeschlagen ($err), prüfe Offline-Cache für $targetDate")
-                    database.getUntisDayCache(targetDate)?.also {
-                        AppLogger.log("Untis", "Offline-Cache für $targetDate verwendet")
-                    }
-                }
-                if (res != null) {
-                    untisNote = if (liveRes == null) "${res.note} (Offline)" else res.note
-                    if (res.allCancelled) {
-                        if (alarm.repeatDays.isNotEmpty()) {
-                            targetArrival = AlarmCalculator.nextTargetArrival(
-                                targetHour = alarm.targetArrivalHour,
-                                targetMinute = alarm.targetArrivalMinute,
-                                repeatDays = alarm.repeatDays,
-                                now = targetArrival.plusDays(1).withHour(0).withMinute(1),
-                                minMinutesBeforeArrival = 5L,
-                                startFromTomorrow = false,
-                            )
-                            untisNote = "Heute entfallen → nächster Schultag"
-                            untisShiftedLater = true
+                var probeArrival = targetArrival
+                var foundSchoolDay = false
+                var sawAnySuccessfulUntisResponse = false
+                var skippedFreeDays = 0
+                var lastErr: String? = null
+
+                for (attempt in 0 until 14) {
+                    val probeDate = probeArrival.toLocalDate()
+                    val liveResult = untisClient.fetchDayResolution(untisConfig, probeDate)
+                    val liveRes = liveResult.getOrNull()
+                    val res = if (liveRes != null) {
+                        database.saveUntisDayCache(probeDate, liveRes)
+                        liveRes
+                    } else {
+                        lastErr = liveResult.exceptionOrNull()?.message ?: "offline"
+                        database.getUntisDayCache(probeDate)?.also {
+                            AppLogger.log("Untis", "Offline-Cache für $probeDate verwendet")
                         }
-                    } else if (res.firstActiveHour != null && res.firstActiveMinute != null) {
-                        val untisStart = targetArrival
+                    }
+
+                    if (res == null) {
+                        // WebUntis offline & not cached -> break and use safe fallback time
+                        break
+                    }
+                    sawAnySuccessfulUntisResponse = true
+
+                    if (!res.allCancelled && res.firstActiveHour != null && res.firstActiveMinute != null) {
+                        val untisStart = probeArrival
                             .with(LocalTime.of(res.firstActiveHour, res.firstActiveMinute))
                             .withSecond(0)
                             .withNano(0)
@@ -301,13 +317,46 @@ class TransitAlarmRepository(
                                 untisShiftedLater = true
                             }
                             targetArrival = untisStart
+                            val datePrefix = if (skippedFreeDays > 0) {
+                                "Nächster Schultag ${probeDate.dayOfMonth}.${probeDate.monthValue}. · "
+                            } else ""
+                            val offlineSuffix = if (liveRes == null) " (Offline)" else ""
+                            untisNote = "$datePrefix${res.note}$offlineSuffix"
+                            foundSchoolDay = true
+                            break
                         }
-                    } else if (!res.hasLessons) {
-                        untisNote = "WebUntis: Frei am ${targetDate.dayOfMonth}.${targetDate.monthValue}. (Ersatzzeit)"
                     }
-                } else {
-                    val err = liveResult.exceptionOrNull()?.message ?: "offline"
-                    untisNote = "WebUntis nicht erreichbar ($err)"
+
+                    // Free day or all lessons cancelled -> advance to next matching repeat day!
+                    skippedFreeDays++
+                    if (alarm.repeatDays.isEmpty()) {
+                        // One-time alarm on a free day -> don't ring!
+                        break
+                    }
+                    probeArrival = AlarmCalculator.nextTargetArrival(
+                        targetHour = alarm.targetArrivalHour,
+                        targetMinute = alarm.targetArrivalMinute,
+                        repeatDays = alarm.repeatDays,
+                        now = probeArrival.plusDays(1).withHour(0).withMinute(1),
+                        minMinutesBeforeArrival = 5L,
+                        startFromTomorrow = false,
+                    )
+                }
+
+                if (sawAnySuccessfulUntisResponse && !foundSchoolDay) {
+                    AppLogger.log("Untis", "Keine Schulstunden in den nächsten 14 Tagen (Ferien/frei) → Wecker pausiert")
+                    return alarm.copy(
+                        scheduledWakeEpochMillis = null,
+                        scheduledLeaveEpochMillis = null,
+                        scheduledArrivalEpochMillis = null,
+                        baselineWakeEpochMillis = null,
+                        pulledForwardMinutes = 0,
+                        status = AlarmStatus.ON_TIME,
+                        statusMessage = null,
+                        untisNote = "Ferien / schulfrei (kein Wecker)",
+                    )
+                } else if (!sawAnySuccessfulUntisResponse && lastErr != null) {
+                    untisNote = "WebUntis nicht erreichbar ($lastErr)"
                 }
             }
         }
